@@ -238,6 +238,32 @@ automation:
 
 </details>
 
+## Print from a slicer (OctoPrint-compatible API)
+
+Home Assistant can look like an OctoPrint server, so OrcaSlicer, PrusaSlicer and other slicers can
+send a file straight to the printer (**Upload** or **Upload and Print**). The file goes through the
+same guards as the `print_file` action (printer idle, bed clear, file and filament checks), and a
+refusal comes back as the slicer's error message.
+
+In the slicer, add a physical printer:
+
+| Field | Value |
+|---|---|
+| Host type | `OctoPrint` (OrcaSlicer: `Octo/Klipper`) |
+| Host | `http://<home-assistant>:8123/api/anycubic/octoprint` |
+| API key | a Home Assistant long-lived access token (Profile, Security) of an **administrator** |
+
+With more than one printer, add the printer's serial number or name:
+`http://<home-assistant>:8123/api/anycubic/octoprint/<serial>`.
+
+What is supported: the version, server, connection and settings calls the **Test** button makes;
+`GET /api/printer` and `GET /api/job` (state, temperatures, progress); `GET /api/files` (the last
+file sent); `POST /api/files/local` (upload, with `print=true` to start it); and `POST /api/job`
+with `start` (print the last file again), `cancel` and `pause` (pause, resume, toggle). A token that
+is not an administrator's can read the state but cannot upload or control. Only the models that can
+print from Home Assistant accept an upload, as with the action. Not supported: file listing and
+deletion on the printer, the sliced file's plate selection, multi-file uploads.
+
 ## Entities
 
 | Type | Entities |
