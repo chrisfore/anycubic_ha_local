@@ -27,15 +27,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, add: AddEnt
 
 
 class AnycubicNumber(AnycubicEntity, NumberEntity):
-    """A live printer setpoint — reads the reported target, writes it to the printer.
+    """A live printer setpoint.
 
-    The nozzle and bed targets work with or without a job: a running job takes a settings
-    update, and an idle printer takes the slicer's preheat (see build "preheat"). The fans
-    are *print-job* settings: the firmware applies them to the current task and silently
-    discards them when there is none, so an idle write used to look like it worked and then
-    revert on the next poll (issue #10). Those are refused when idle, with an explanation,
-    rather than sent into a void. The value stays readable when idle — it is the printer's
-    real reported target. min=0 turns a heater off.
+    Nozzle and bed targets work idle too (sent as a preheat). Fans are job-only: the
+    firmware discards them when idle (issue #10), so those are refused.
     """
 
     entity_description: AnycubicNumberEntityDescription

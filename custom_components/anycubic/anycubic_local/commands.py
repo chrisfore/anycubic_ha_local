@@ -34,11 +34,8 @@ def build(model_id: str, device_id: str, command: str, *, value=None, on=None,
                "set_box_fan": "box_fan_level", "set_speed_mode": "print_speed_mode"}[command]
         mtype, action, data = "print", "update", {"taskid": _TASKID, "settings": {key: value}}
     elif command == "preheat":
-        # The slicer's one-click preheat, which works with no job running (the settings update
-        # above does not). `type` says which target the printer acts on: 0 the nozzle, 1 the
-        # bed, 2 both; the figure not acted on is sent as 0. The wire type is the firmware's
-        # own misspelling. Shape taken from the cloud library's capture of the slicer's
-        # traffic, confirmed on a Kobra S1 (firmware 2.7.2.7) there; not yet on hardware here.
+        # The slicer's preheat: works with no job. type 0 nozzle, 1 bed, 2 both.
+        # Confirmed on a Kobra S1 by the cloud library; not yet on hardware here.
         mtype, action = "tempature", "set"
         if nozzle_temp is None and bed_temp is None:
             raise ValueError("preheat needs a nozzle or a bed temperature")

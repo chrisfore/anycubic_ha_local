@@ -392,8 +392,7 @@ def _target(value, maximum: float) -> int | None:
 class HeaterView(_OctoView):
     """POST /api/printer/tool and /api/printer/bed: set a target.
 
-    With a job running the printer takes a settings update; with none it takes the slicer's
-    preheat (see the coordinator), so this works on an idle printer too.
+    Works idle too: the coordinator sends a preheat when no job runs.
     """
 
     def __init__(self, heater: str) -> None:

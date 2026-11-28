@@ -618,11 +618,7 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
         await self._async_publish(command, topic, payload)
 
     async def async_set_heater_target(self, command: str, value: int) -> None:
-        """Set the nozzle or bed target (`set_nozzle_temp` / `set_bed_temp`), job or not.
-
-        A running job takes it as a settings update. With no job the printer discards that
-        (issue #10), so the slicer's preheat is sent instead.
-        """
+        """Set the nozzle or bed target: a settings update in a job, a preheat when idle."""
         if self.job_active:
             await self.async_send_command(command, value=value)
             return
