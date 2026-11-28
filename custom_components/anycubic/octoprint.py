@@ -14,7 +14,7 @@ What it answers (the OctoPrint 1.x REST API, the part slicers and dashboards use
 * ``GET  /api/files``: the last file sent from Home Assistant
 * ``POST /api/files/local``: multipart ``file`` and ``print``; the file goes through the same
   guards as the ``print_file`` action, and is started if ``print`` is true
-* ``POST /api/printer/tool`` and ``/api/printer/bed``: set a target (only while a print runs)
+* ``POST /api/printer/tool`` and ``/api/printer/bed``: set a target (with or without a print running)
 * ``POST /api/job``: ``start`` (print the last file again), ``cancel``, ``pause``
 
 Access is the same as for the actions: only an administrator's token may change anything.
@@ -392,8 +392,7 @@ def _target(value, maximum: float) -> int | None:
 class HeaterView(_OctoView):
     """POST /api/printer/tool and /api/printer/bed: set a target.
 
-    The printer applies a setpoint to the running job and ignores it with none (issue #10),
-    so with no job running this is refused and says why, as the number entities do.
+    Works idle too: the coordinator sends a preheat when no job runs.
     """
 
     def __init__(self, heater: str) -> None:
@@ -424,11 +423,8 @@ class HeaterView(_OctoView):
             return _text(400, f"The target must be a number from 0 to {int(ceiling)}.")
         if not coordinator.reachable:
             return _text(409, "Printer is not operational")
-        if not coordinator.job_active:
-            return _text(409, "The printer only accepts temperature changes while a print is "
-                              "running; it ignores them when idle.")
         try:
-            await coordinator.async_send_command(command, value=target)
+            await coordinator.async_set_heater_target(command, target)
         except HomeAssistantError as err:
             return _failure(err)
         setattr(coordinator.data.printer, attr, target)

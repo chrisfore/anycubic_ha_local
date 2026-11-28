@@ -147,7 +147,8 @@ async def test_setpoints_are_refused_when_no_job_is_running(hass):
     coord.data.printer = PrinterState(nozzle_target=0, printing=False, paused=False)
     num = {d.key: AnycubicNumber(coord, d) for d in PRINTER_NUMBERS}
 
-    for key in ("nozzle_target", "bed_target", "fan_speed", "aux_fan", "box_fan"):
+    # The heaters are not refused: idle, they go out as the slicer's preheat.
+    for key in ("fan_speed", "aux_fan", "box_fan"):
         with pytest.raises(HomeAssistantError):
             await num[key].async_set_native_value(60)
     with pytest.raises(HomeAssistantError):
@@ -246,3 +247,19 @@ async def test_a_write_still_reaches_the_listeners_at_once(hass):
     assert coord.data.printer.print_speed_mode == 3 and coord.data.printer.nozzle_target == 215
     assert coord.drying_temp(0) == 55 and coord.drying_hours(0) == 6
     assert coord.data.ace[0].drying_active is True and coord.data.ace[0].auto_feed == 1
+
+
+async def test_idle_heater_targets_are_sent_as_a_preheat(hass):
+    """With no job the settings update is discarded, so the slicer's preheat is sent instead."""
+    coord = await _setup(hass)
+    coord.async_send_command = AsyncMock()
+    from custom_components.anycubic.definitions import PRINTER_NUMBERS
+    from custom_components.anycubic.number import AnycubicNumber
+
+    coord.data.printer = PrinterState(printing=False, paused=False)
+    num = {d.key: AnycubicNumber(coord, d) for d in PRINTER_NUMBERS}
+    await num["nozzle_target"].async_set_native_value(200)
+    coord.async_send_command.assert_awaited_with("preheat", nozzle_temp=200)
+    await num["bed_target"].async_set_native_value(60)
+    coord.async_send_command.assert_awaited_with("preheat", bed_temp=60)
+    assert coord.data.printer.bed_target == 60
