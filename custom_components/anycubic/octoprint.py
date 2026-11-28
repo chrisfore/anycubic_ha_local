@@ -477,20 +477,25 @@ class UploadView(_OctoView):
             if path is None:
                 return _text(400, "No file in the upload.")
             start = fields.get("print", "").strip().lower() in _TRUE_VALUES
+            started = start
             try:
                 await async_print_path(hass, coordinator, path, start=start)
             except HomeAssistantError as err:
-                _LOGGER.debug("an OctoPrint upload was refused: %s", type(err).__name__)
-                return _failure(err)
+                if getattr(err, "translation_key", None) != "start_unconfirmed":
+                    _LOGGER.debug("an OctoPrint upload was refused: %s", type(err).__name__)
+                    return _failure(err)
+                # The file is on the printer; a large 3MF can take longer to unpack than we
+                # wait. Not an error: say so in effectivePrint, as OctoPrint does.
+                started = False
         finally:
             await asyncio.shield(hass.async_add_executor_job(_remove, directory))
 
         resource = f"{str(request.url).rstrip('/')}/{quote(path.name, safe='')}"
         return self.json(
-            {"done": True, "files": {location: {
+            {"done": True, "effectivePrint": started, "files": {location: {
                 "name": path.name, "path": path.name, "display": path.name,
                 "origin": location, "refs": {"resource": resource}}},
-             "anycubic": {"print": start}},
+             "anycubic": {"print": start, "confirmed": started}},
             status_code=201, headers={"Location": resource})
 
 
