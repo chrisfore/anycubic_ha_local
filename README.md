@@ -20,7 +20,7 @@ account, no rooting, no custom firmware.**
   nothing to scrape off the back of the bed. See [Print from Home Assistant](#print-from-home-assistant).
 - **Live status:** state, temperatures, progress, layers, time elapsed and remaining, filament
   used in grams, the file name, and the printer's own preview of the part.
-- **Why it paused:** a *Pause reason* sensor ("Filament is stuck", …) and a *Print event* entity
+- **Why it paused:** a *Pause reason* sensor ("Filament is stuck", "Retraction abnormal", …; a fault stays until the next print starts) and a *Print event* entity
   that fires on start, pause, resume, finish, stop and error. Good for phone notifications.
 - **Camera:** the printer's live stream, started only while you watch.
 - **Controls:** pause, resume, stop, print speed, target temperatures, fans, chamber light.
@@ -257,7 +257,7 @@ With more than one printer, add the printer's serial number or name:
 `http://<home-assistant>:8123/api/anycubic/octoprint/<serial>`.
 
 What is supported: the version, server, connection and settings calls the **Test** button makes;
-`GET /api/printer` and `GET /api/job` (state, temperatures, progress); `GET /api/files` (the last
+`GET /api/printer` and `GET /api/job` (state, temperatures, progress; after a fault the state reads `Error: <reason>` until the next print); `GET /api/files` (the last
 file sent); `POST /api/files/local` (upload, with `print=true` to start it); `POST /api/printer/tool` and `/bed` (set a target temperature, with or without a print running), and `POST /api/job`
 with `start` (print the last file again), `cancel` and `pause` (pause, resume, toggle). A token that
 is not an administrator's can read the state but cannot upload or control. Only the models that can

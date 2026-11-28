@@ -189,6 +189,23 @@ async def test_set_targets(api):
     assert len(sent) == 2
 
 
+async def test_the_last_error_is_reported_until_the_next_job(api):
+    from custom_components.anycubic.anycubic_local.models import JobReason
+    api.coord._apply("info", {"state": "busy", "project": {"state": "printing"}})
+    api.coord._apply_reason(JobReason(11512, "Retraction abnormal", "stoped", False))
+    api.coord._apply("info", {"state": "free", "project": None})
+    job = await (await api.client.get(f"{BASE}/api/job", headers=api.key)).json()
+    assert job["state"] == "Error: Retraction abnormal" and job["error"] == "Retraction abnormal"
+    printer = await (await api.client.get(f"{BASE}/api/printer", headers=api.key)).json()
+    assert printer["state"]["flags"]["error"] is True
+    assert api.coord.last_error.code == 11512
+    # A new job clears it.
+    api.coord._apply("info", {"state": "busy", "project": {"state": "printing"}})
+    job = await (await api.client.get(f"{BASE}/api/job", headers=api.key)).json()
+    assert job["state"] == "Printing" and "error" not in job
+    assert api.coord.last_error is None
+
+
 async def test_an_unconfirmed_start_is_not_an_error(api):
     from homeassistant.exceptions import HomeAssistantError
     err = HomeAssistantError(translation_domain="anycubic", translation_key="start_unconfirmed")

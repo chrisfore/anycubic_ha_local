@@ -252,3 +252,22 @@ async def test_pause_reason_sensor_and_print_event_entity(hass):
         assert hass.states.get("sensor.anycubic_kobra_3_pause_reason").state == "unknown"
         assert hass.states.get("event.anycubic_kobra_3_print_event").attributes[
             "event_type"] == "resumed"
+
+
+async def test_pause_reason_sensor_keeps_the_last_fault_after_the_print(hass):
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="SER-1", data={"host": "1.2.3.4"})
+    entry.add_to_hass(hass)
+    with patch("custom_components.anycubic.do_handshake", return_value=HS), \
+         patch("custom_components.anycubic.coordinator.mqtt_mod.AnycubicMqtt", FakeTransport):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        coord = entry.runtime_data
+        coord._apply("info", _info("printing"))
+        coord._apply_reason(JobReason(11512, "Retraction abnormal", "stoped", False))
+        coord._apply("info", {"state": "free", "project": None})
+        await hass.async_block_till_done()
+        state = hass.states.get("sensor.anycubic_kobra_3_pause_reason")
+        assert state.state == "Retraction abnormal" and state.attributes["code"] == 11512
+        coord._apply("info", _info("printing"))
+        await hass.async_block_till_done()
+        assert hass.states.get("sensor.anycubic_kobra_3_pause_reason").state == "unknown"

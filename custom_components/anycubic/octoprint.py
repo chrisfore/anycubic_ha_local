@@ -146,7 +146,10 @@ def state_flags(coordinator: AnycubicCoordinator) -> tuple[str, dict]:
     printing = (printer.printing or status in JOB_PHASES) and not paused
     operational = reachable
     ready = operational and not printing and not paused and not cancelling
-    if not reachable:
+    error = coordinator.last_error
+    if reachable and error is not None and not (printing or paused or cancelling):
+        text = f"Error: {error.reason}"
+    elif not reachable:
         text = "Offline"
     elif cancelling:
         text = "Cancelling"
@@ -165,7 +168,7 @@ def state_flags(coordinator: AnycubicCoordinator) -> tuple[str, dict]:
         "cancelling": cancelling,
         "pausing": pausing,
         "sdReady": False,
-        "error": False,
+        "error": text.startswith("Error"),
         "ready": ready,
         "closedOrError": not reachable,
     }
@@ -191,7 +194,7 @@ def job_document(coordinator: AnycubicCoordinator) -> dict:
     active = flags["printing"] or flags["paused"] or flags["cancelling"]
     record = coordinator.last_file
     name = printer.filename if active and printer.filename else (record.name if record else None)
-    return {
+    document = {
         "job": {
             "file": {"name": name, "origin": "local", "display": name,
                      "size": record.size if record and record.name == name else None,
@@ -212,6 +215,9 @@ def job_document(coordinator: AnycubicCoordinator) -> dict:
         },
         "state": text,
     }
+    if flags["error"]:
+        document["error"] = text.removeprefix("Error: ")
+    return document
 
 
 # --- views -------------------------------------------------------------------------------
