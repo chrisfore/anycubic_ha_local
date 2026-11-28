@@ -14,6 +14,7 @@ What it answers (the OctoPrint 1.x REST API, the part slicers and dashboards use
 * ``GET  /api/files``: the last file sent from Home Assistant
 * ``POST /api/files/local``: multipart ``file`` and ``print``; the file goes through the same
   guards as the ``print_file`` action, and is started if ``print`` is true
+* ``POST /api/printer/tool`` and ``/api/printer/bed``: set a target (only while a print runs)
 * ``POST /api/job``: ``start`` (print the last file again), ``cancel``, ``pause``
 
 Access is the same as for the actions: only an administrator's token may change anything.
@@ -23,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import shutil
 import tempfile
 from pathlib import Path
@@ -48,6 +50,7 @@ from .const import (
     MODEL_NAMES,
 )
 from .coordinator import AnycubicCoordinator
+from .definitions import PRINTER_NUMBERS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -376,6 +379,63 @@ class JobView(_OctoView):
         return web.Response(status=204)
 
 
+_LIMITS = {d.key: d.native_max_value for d in PRINTER_NUMBERS}
+
+
+def _target(value, maximum: float) -> int | None:
+    """A target temperature: a finite number from 0 to the most the printer allows."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return int(value) if 0 <= value <= maximum else None
+
+
+class HeaterView(_OctoView):
+    """POST /api/printer/tool and /api/printer/bed: set a target.
+
+    The printer applies a setpoint to the running job and ignores it with none (issue #10),
+    so with no job running this is refused and says why, as the number entities do.
+    """
+
+    def __init__(self, heater: str) -> None:
+        self.heater = heater
+        self.path = f"/api/printer/{heater}"
+        super().__init__()
+        self.name += ":heater"
+
+    async def post(self, request: web.Request, printer: str | None = None) -> web.Response:
+        hass = request.app[KEY_HASS]
+        _authorize(hass, request, admin=True)
+        coordinator = _printer(hass, printer)
+        try:
+            body = await request.json()
+        except ValueError:
+            return _text(400, "Expected a JSON body.")
+        if not isinstance(body, dict) or body.get("command") != "target":
+            return _text(400, "Only the 'target' command is supported.")
+        if self.heater == "tool":
+            targets = body.get("targets")
+            value = targets.get("tool0") if isinstance(targets, dict) else None
+            command, attr, ceiling = "set_nozzle_temp", "nozzle_target", _LIMITS["nozzle_target"]
+        else:
+            value = body.get("target")
+            command, attr, ceiling = "set_bed_temp", "bed_target", _LIMITS["bed_target"]
+        target = _target(value, ceiling)
+        if target is None:
+            return _text(400, f"The target must be a number from 0 to {int(ceiling)}.")
+        if not coordinator.reachable:
+            return _text(409, "Printer is not operational")
+        if not coordinator.job_active:
+            return _text(409, "The printer only accepts temperature changes while a print is "
+                              "running; it ignores them when idle.")
+        try:
+            await coordinator.async_send_command(command, value=target)
+        except HomeAssistantError as err:
+            return _failure(err)
+        setattr(coordinator.data.printer, attr, target)
+        coordinator.async_notify_write()
+        return web.Response(status=204)
+
+
 class FilesView(_OctoView):
     path = "/api/files"
 
@@ -446,6 +506,8 @@ def async_setup_octoprint(hass: HomeAssistant) -> None:
     """Register the OctoPrint-compatible views, once for all printers."""
     for view in VIEWS:
         hass.http.register_view(view())
+    for heater in ("tool", "bed"):
+        hass.http.register_view(HeaterView(heater))
 
 
 # --- upload ------------------------------------------------------------------------------
