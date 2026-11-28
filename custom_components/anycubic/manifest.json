@@ -3,11 +3,11 @@
   "name": "Anycubic 3D Printer - Local Control - NO Cloud",
   "codeowners": ["@chrisfore"],
   "config_flow": true,
-  "dependencies": ["ffmpeg", "file_upload"],
+  "dependencies": ["ffmpeg", "file_upload", "http"],
   "documentation": "https://github.com/chrisfore/anycubic_ha_local",
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/chrisfore/anycubic_ha_local/issues",
   "loggers": ["custom_components.anycubic"],
   "requirements": ["paho-mqtt>=1.6"],
-  "version": "1.4.2"
+  "version": "1.5.0"
 }

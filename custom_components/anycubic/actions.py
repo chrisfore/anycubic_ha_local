@@ -233,6 +233,18 @@ async def async_print_file(hass: HomeAssistant, device_id: str | None, file_id: 
             await hass.async_add_executor_job(holder.__exit__, None, None, None)
 
 
+async def async_print_path(hass: HomeAssistant, coordinator: AnycubicCoordinator, path: Path,
+                           *, start: bool = True) -> None:
+    """Send a file that is already on disk, through every guard, and start it if `start`.
+
+    For callers that hold the file themselves (the OctoPrint-compatible API). `path.name`
+    is the file's name as the user knows it. With `start` false the file is only stored on
+    the printer, and "Print again" can start it.
+    """
+    await _with_outcome(coordinator,
+                        _async_submit_file(hass, coordinator, path, start=start))
+
+
 async def async_print_again(hass: HomeAssistant, coordinator: AnycubicCoordinator) -> None:
     """The print_again action, and the Print again button: start the last file again."""
     await _with_outcome(coordinator, _async_start_again(coordinator))
@@ -352,14 +364,15 @@ def _delete(path: Path) -> None:
 
 async def _async_submit_file(hass: HomeAssistant, coordinator: AnycubicCoordinator,
                              path: Path | None, allow_clear: bool = False,
-                             skip_purge: bool = False) -> None:
+                             skip_purge: bool = False, *, start: bool = True) -> None:
     _check_model(coordinator)
     _check_reachable(coordinator)
     if coordinator.submit_lock.locked():
         raise _refusal("submit_in_progress")
     async with coordinator.submit_lock:
         _check_idle(coordinator)
-        _check_bed(coordinator)
+        if start:
+            _check_bed(coordinator)
         if path is None:
             raise _refusal("file_missing")
         try:
@@ -373,8 +386,9 @@ async def _async_submit_file(hass: HomeAssistant, coordinator: AnycubicCoordinat
         except FileRefused as err:
             raise _refusal(err.key) from None
         model_named = _check_file_model(coordinator, facts.models)
-        ams_settings = _filament_mapping(coordinator, facts.used_slots, facts.materials,
-                                         facts.colors)
+        # Filament is checked when a start is asked for; a stored file is checked by Print again.
+        ams_settings = (_filament_mapping(coordinator, facts.used_slots, facts.materials,
+                                          facts.colors) if start else {})
         prepared: _Prepared | None = None
         if allow_clear or skip_purge:
             try:
@@ -385,7 +399,7 @@ async def _async_submit_file(hass: HomeAssistant, coordinator: AnycubicCoordinat
                 raise _refusal(err.key) from None
         try:
             await _async_send_and_start(hass, coordinator, path, name, facts, model_named,
-                                        ams_settings, prepared)
+                                        ams_settings, prepared, start)
         finally:
             if prepared is not None:
                 await hass.async_add_executor_job(_delete, prepared.path)
@@ -393,7 +407,7 @@ async def _async_submit_file(hass: HomeAssistant, coordinator: AnycubicCoordinat
 
 async def _async_send_and_start(hass: HomeAssistant, coordinator: AnycubicCoordinator,
                                 path: Path, name, facts, model_named, ams_settings: dict,
-                                prepared: _Prepared | None) -> None:
+                                prepared: _Prepared | None, start: bool = True) -> None:
     """Upload the file, and its prepared copy if there is one, then start what was asked."""
     session = async_get_clientsession(hass)
     identifiers = (*coordinator.redaction_identifiers, coordinator.host)
@@ -424,6 +438,8 @@ async def _async_send_and_start(hass: HomeAssistant, coordinator: AnycubicCoordi
             used_slots=facts.used_slots,
             materials={k: v[:_LONGEST_MATERIAL] for k, v in facts.materials.items()},
             colors=dict(facts.colors), model_named=model_named is True))
+        if not start:
+            return
         _check_printer(coordinator)
         if prepared is None:
             started = await coordinator.async_start_print(
