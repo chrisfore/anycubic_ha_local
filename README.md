@@ -258,7 +258,7 @@ With more than one printer, add the printer's serial number or name:
 
 What is supported: the version, server, connection and settings calls the **Test** button makes;
 `GET /api/printer` and `GET /api/job` (state, temperatures, progress); `GET /api/files` (the last
-file sent); `POST /api/files/local` (upload, with `print=true` to start it); and `POST /api/job`
+file sent); `POST /api/files/local` (upload, with `print=true` to start it); `POST /api/printer/tool` and `/bed` (set a target temperature, only while a print is running: the printer ignores it when idle), and `POST /api/job`
 with `start` (print the last file again), `cancel` and `pause` (pause, resume, toggle). A token that
 is not an administrator's can read the state but cannot upload or control. Only the models that can
 print from Home Assistant accept an upload, as with the action. The camera is advertised in `/api/settings` as the printer's own stream URL (for example `http://<printer>:18088/flv`), straight to the printer and not through Home Assistant, so a tool such as printGuard needs no token for it. The stock camera only serves while a capture is running, i.e. while a camera entity is being watched. Not supported: file listing and

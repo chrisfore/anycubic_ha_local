@@ -164,3 +164,33 @@ async def test_settings_point_the_webcam_at_the_printer(api):
     assert settings["webcam"]["webcamEnabled"] is True
     assert settings["webcam"]["streamUrl"] == "http://printer.example:18088/flv"
 
+
+
+async def test_set_targets_while_a_job_runs(api):
+    api.coord._apply("info", {"state": "busy", "project": {"state": "printing"}})
+    sent = []
+
+    async def record(command, **kwargs):
+        sent.append((command, kwargs))
+
+    api.coord.async_send_command = record
+    tool = await api.client.post(f"{BASE}/api/printer/tool", headers=api.key,
+                                 json={"command": "target", "targets": {"tool0": 200}})
+    bed = await api.client.post(f"{BASE}/api/printer/bed", headers=api.key,
+                                json={"command": "target", "target": 60})
+    assert tool.status == bed.status == 204
+    assert sent == [("set_nozzle_temp", {"value": 200}), ("set_bed_temp", {"value": 60})]
+    assert api.coord.data.printer.bed_target == 60
+    for body in ({"command": "target", "target": -5}, {"command": "target", "target": 9999},
+                 {"command": "target", "target": "hot"}, {"command": "offset"}):
+        assert (await api.client.post(f"{BASE}/api/printer/bed", json=body, headers=api.key)
+                ).status == 400
+    assert len(sent) == 2
+
+
+async def test_set_targets_refused_when_idle(api):
+    api.coord.async_send_command = AsyncMock()
+    resp = await api.client.post(f"{BASE}/api/printer/bed", headers=api.key,
+                                 json={"command": "target", "target": 60})
+    assert resp.status == 409 and "idle" in await resp.text()
+    api.coord.async_send_command.assert_not_awaited()
