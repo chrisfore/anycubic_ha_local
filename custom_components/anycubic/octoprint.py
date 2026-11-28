@@ -44,13 +44,10 @@ from .actions import MAX_FILE_BYTES, async_print_again, async_print_path
 from .anycubic_local.const import JOB_PHASES
 from .const import (
     CAMERA_MODELS,
-    CAMERA_SOURCE_RINKHALS,
-    CONF_CAMERA_SOURCE,
     DOMAIN,
     MODEL_NAMES,
 )
 from .coordinator import AnycubicCoordinator
-from .rinkhals_camera import RINKHALS_PORT
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -271,8 +268,8 @@ def webcam_urls(coordinator: AnycubicCoordinator) -> tuple[str, str] | None:
 
     Straight to the printer at the configured host, not through Home Assistant, so whatever
     reads them (printGuard, a dashboard) needs no token. The printer's stock camera serves
-    only while a capture is running, which the camera entity starts when it is watched; the
-    Rinkhals feed always serves. Only the port and path come from what the printer reports,
+    only while a capture is running, which the camera entity starts when it is watched.
+    Only the port and path come from what the printer reports,
     as the camera entity does (a new-generation printer's path is a session token).
     """
     if coordinator.hs.model_id not in CAMERA_MODELS:
@@ -280,9 +277,6 @@ def webcam_urls(coordinator: AnycubicCoordinator) -> tuple[str, str] | None:
     host = coordinator.host
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"
-    if coordinator.config_entry.options.get(CONF_CAMERA_SOURCE) == CAMERA_SOURCE_RINKHALS:
-        base = f"http://{host}:{RINKHALS_PORT}"
-        return f"{base}/?action=stream", f"{base}/?action=snapshot"
     stream = f"http://{host}:18088/flv"
     reported = coordinator.video_stream_url or coordinator.data.printer.camera_url
     try:

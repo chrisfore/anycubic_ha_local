@@ -261,7 +261,7 @@ What is supported: the version, server, connection and settings calls the **Test
 file sent); `POST /api/files/local` (upload, with `print=true` to start it); and `POST /api/job`
 with `start` (print the last file again), `cancel` and `pause` (pause, resume, toggle). A token that
 is not an administrator's can read the state but cannot upload or control. Only the models that can
-print from Home Assistant accept an upload, as with the action. The camera is advertised in `/api/settings` as the printer's own stream URL (for example `http://<printer>:18088/flv`, or the Rinkhals feed on port 8080 when that camera source is chosen), straight to the printer and not through Home Assistant, so a tool such as printGuard needs no token for it. The stock camera only serves while a capture is running, i.e. while a camera entity is being watched; the Rinkhals feed always serves. Not supported: file listing and
+print from Home Assistant accept an upload, as with the action. The camera is advertised in `/api/settings` as the printer's own stream URL (for example `http://<printer>:18088/flv`), straight to the printer and not through Home Assistant, so a tool such as printGuard needs no token for it. The stock camera only serves while a capture is running, i.e. while a camera entity is being watched. Not supported: file listing and
 deletion on the printer, the sliced file's plate selection, multi-file uploads.
 
 ## Entities
