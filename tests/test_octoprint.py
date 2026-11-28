@@ -1,7 +1,7 @@
 """The OctoPrint-compatible API: authorization, state documents, upload and job control."""
 # ruff: noqa: F811  (the fixtures imported below are named again as test arguments)
 from datetime import timedelta
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from aiohttp import FormData
@@ -187,3 +187,13 @@ async def test_set_targets(api):
         assert (await api.client.post(f"{BASE}/api/printer/bed", json=body, headers=api.key)
                 ).status == 400
     assert len(sent) == 2
+
+
+async def test_an_unconfirmed_start_is_not_an_error(api):
+    from homeassistant.exceptions import HomeAssistantError
+    err = HomeAssistantError(translation_domain="anycubic", translation_key="start_unconfirmed")
+    with patch.object(octo, "async_print_path", AsyncMock(side_effect=err)):
+        resp = await api.client.post(f"{BASE}/api/files/local", data=_upload(), headers=api.key)
+    assert resp.status == 201
+    body = await resp.json()
+    assert body["done"] is True and body["effectivePrint"] is False
