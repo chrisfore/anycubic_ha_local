@@ -17,7 +17,7 @@ def _box(payload: dict, box_id: int = 0) -> dict:
 
 def build(model_id: str, device_id: str, command: str, *, value=None, on=None,
           brightness=None, target_temp=None, duration=None, box_id: int = 0,
-          filename=None, ts=None, msgid=None):
+          filename=None, nozzle_temp=None, bed_temp=None, ts=None, msgid=None):
     """Return (topic, payload_dict) for a control command.
 
     ts/msgid default to a real epoch-ms clock and a fresh uuid; they are parameters only
@@ -33,6 +33,18 @@ def build(model_id: str, device_id: str, command: str, *, value=None, on=None,
                "set_fan_speed": "fan_speed_pct", "set_aux_fan": "aux_fan_speed_pct",
                "set_box_fan": "box_fan_level", "set_speed_mode": "print_speed_mode"}[command]
         mtype, action, data = "print", "update", {"taskid": _TASKID, "settings": {key: value}}
+    elif command == "preheat":
+        # The slicer's one-click preheat, which works with no job running (the settings update
+        # above does not). `type` says which target the printer acts on: 0 the nozzle, 1 the
+        # bed, 2 both; the figure not acted on is sent as 0. The wire type is the firmware's
+        # own misspelling. Shape taken from the cloud library's capture of the slicer's
+        # traffic, confirmed on a Kobra S1 (firmware 2.7.2.7) there; not yet on hardware here.
+        mtype, action = "tempature", "set"
+        if nozzle_temp is None and bed_temp is None:
+            raise ValueError("preheat needs a nozzle or a bed temperature")
+        heat_type = 0 if bed_temp is None else 1 if nozzle_temp is None else 2
+        data = {"type": heat_type, "target_hotbed_temp": int(bed_temp or 0),
+                "target_nozzle_temp": int(nozzle_temp or 0)}
     elif command in ("light", "camera_light"):
         mtype, action = "light", "control"
         # On/off light: when no brightness is given, turn fully on (100). status 0 -> off.

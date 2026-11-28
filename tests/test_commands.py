@@ -22,6 +22,19 @@ def test_set_settings():
     assert p["data"] == {"taskid": "-1", "settings": {"target_nozzle_temp": 210}}
 
 
+def test_preheat_works_without_a_job():
+    t, p = commands.build(M, D, "preheat", nozzle_temp=200)
+    assert t == f"{BASE}/tempature"
+    assert p["type"] == "tempature" and p["action"] == "set"
+    assert p["data"] == {"type": 0, "target_hotbed_temp": 0, "target_nozzle_temp": 200}
+    assert commands.build(M, D, "preheat", bed_temp=60)[1]["data"] == {
+        "type": 1, "target_hotbed_temp": 60, "target_nozzle_temp": 0}
+    assert commands.build(M, D, "preheat", nozzle_temp=200, bed_temp=60)[1]["data"] == {
+        "type": 2, "target_hotbed_temp": 60, "target_nozzle_temp": 200}
+    with pytest.raises(ValueError):
+        commands.build(M, D, "preheat")
+
+
 def test_control_commands_carry_a_real_timestamp():
     """Queries always sent a real clock; control commands sent 0 (issue #10)."""
     for cmd, kw in (("set_nozzle_temp", {"value": 210}), ("pause", {}),

@@ -617,6 +617,18 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
         topic, payload = build_command(self.hs.model_id, self.hs.device_id, command, **kwargs)
         await self._async_publish(command, topic, payload)
 
+    async def async_set_heater_target(self, command: str, value: int) -> None:
+        """Set the nozzle or bed target (`set_nozzle_temp` / `set_bed_temp`), job or not.
+
+        A running job takes it as a settings update. With no job the printer discards that
+        (issue #10), so the slicer's preheat is sent instead.
+        """
+        if self.job_active:
+            await self.async_send_command(command, value=value)
+            return
+        field = "nozzle_temp" if command == "set_nozzle_temp" else "bed_temp"
+        await self.async_send_command("preheat", **{field: value})
+
     async def _async_publish(self, command: str, topic: str, payload: dict) -> None:
         """Publish a built command, with one redacted debug line saying what went out."""
         body = json.dumps(payload)
