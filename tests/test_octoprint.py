@@ -157,3 +157,19 @@ async def test_job_start_prints_again(api):
                                  headers=api.key)
     assert resp.status == 204, await resp.text()
     assert api.coord._transport.starts()
+
+
+async def test_settings_point_the_webcam_at_the_printer(api):
+    settings = await (await api.client.get(f"{BASE}/api/settings", headers=api.key)).json()
+    assert settings["webcam"]["webcamEnabled"] is True
+    assert settings["webcam"]["streamUrl"] == "http://printer.example:18088/flv"
+
+
+async def test_settings_use_the_rinkhals_feed_when_chosen(api):
+    from custom_components.anycubic.const import CONF_CAMERA_SOURCE
+    api.hass.config_entries.async_update_entry(
+        api.entry, options={CONF_CAMERA_SOURCE: "rinkhals"})
+    webcam = (await (await api.client.get(f"{BASE}/api/settings", headers=api.key)).json()
+              )["webcam"]
+    assert webcam["streamUrl"] == "http://printer.example:8080/?action=stream"
+    assert webcam["snapshotUrl"] == "http://printer.example:8080/?action=snapshot"
