@@ -14,6 +14,11 @@ account, no rooting, no custom firmware.**
 
 ## TL;DR
 
+See and control your Anycubic printer from Home Assistant: status, camera, temperatures, pause
+and stop, the ACE, and on the Kobra S1 / S1 Max, starting prints. Everything stays on your home
+network. **No cloud connection and no Anycubic account are needed**, and it keeps working when
+the internet is down.
+
 1. On the printer, turn on **LAN Mode** (*Settings → Network → LAN Mode*).
 2. Install from HACS, restart Home Assistant, add the **Anycubic** integration and enter the
    printer's IP address. See [Installation](#installation).
