@@ -10,6 +10,7 @@ from homeassistant.const import UnitOfMass
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .anycubic_local.const import JOB_PHASES, PAUSED_PHASES
 from .clearing import STATES as CLEARING_STATES
 from .const import ACE_SLOT_COUNT, ENCLOSED_MODELS, PUSH_OFF_MODELS, box_has_dryer
 from .coordinator import AnycubicCoordinator
@@ -148,7 +149,7 @@ class AnycubicFilamentUsedSensor(AnycubicEntity, SensorEntity):
 class AnycubicPauseReasonSensor(AnycubicEntity, SensorEntity):
     """Why the print is paused, or the last fault that stopped one: "Filament is stuck",
     "Retraction abnormal", ... The fault stays after the print is over, until the next one
-    starts. Unknown otherwise.
+    starts, and is never shown while a job is printing. Unknown otherwise.
 
     Read from the coordinator, not from PrinterState: info never carries the reason.
     """
@@ -163,6 +164,9 @@ class AnycubicPauseReasonSensor(AnycubicEntity, SensorEntity):
         reason = self.coordinator.data.reason
         if reason is not None and reason.paused:
             return reason
+        printer = self.coordinator.data.printer
+        if printer.printing or printer.status in JOB_PHASES - PAUSED_PHASES:
+            return None
         return self.coordinator.last_error
 
     @property
