@@ -1,7 +1,7 @@
 # Anycubic 3D Printer - Local Control - NO Cloud
 
 A Home Assistant integration for the **Anycubic Kobra 3 / 4 / X / S1 series** and the ACE / ACE 2
-multi-color box. It talks to the printer's own **LAN Mode** on your network: **no Anycubic cloud
+multi-color box. It uses the printer's own **LAN Mode** on your home network. **No Anycubic cloud
 account, no rooting, no custom firmware.**
 
 [![hacs](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://hacs.xyz)
@@ -20,8 +20,9 @@ account, no rooting, no custom firmware.**
   nothing to scrape off the back of the bed. See [Print from Home Assistant](#print-from-home-assistant).
 - **Live status:** state, temperatures, progress, layers, time elapsed and remaining, filament
   used in grams, the file name, and the printer's own preview of the part.
-- **Why it paused:** a *Pause reason* sensor ("Filament is stuck", "Retraction abnormal", …; a
-  fault stays until the next print starts) and a *Print event* entity that fires on start, pause, resume, finish, stop and error. Good for phone notifications.
+- **Why it paused:** a *Pause reason* sensor ("Filament is stuck", "Retraction abnormal", and so
+  on; a fault stays until the next print starts) and a *Print event* entity that fires on start,
+  pause, resume, finish, stop and error. Good for phone notifications.
 - **Camera:** the printer's live stream, started only while you watch.
 - **Controls:** pause, resume, stop, print speed, target temperatures, fans, chamber light.
 - **ACE / ACE 2:** all four slots (material, color, remaining), humidity, box temperature, and
@@ -29,8 +30,7 @@ account, no rooting, no custom firmware.**
 
 ## Supported printers
 
-All of these speak the same LAN protocol. The integration reads the printer's model and creates
-only the entities that model has.
+The integration finds out which model you have and adds only the entities that model has.
 
 | Printer | Status | Print from HA |
 | --- | --- | --- |
@@ -47,10 +47,10 @@ only the entities that model has.
   (slots and auto-feed; it has no dryer).
 - With **two ACE units**, each gets its own device (for example "ACE Pro #2").
 
-### My printer isn't listed
+### My printer is not listed
 
-The integration connects to any printer in this family, even one not in the table, and gives
-you the basic entities. To get it fully supported:
+The integration can connect to other printers in this family and gives you the basic entities.
+To ask for full support:
 
 1. Add the printer in Home Assistant.
 2. On its device page, choose ⋮ → **Download diagnostics** (addresses and identifiers are removed
@@ -86,7 +86,7 @@ open the integration and choose ⋮ → **Reconfigure**.
 2. Add the [example script](#example-script) below. It gives you a **Print a file** form.
 3. Open the form from a dashboard button, pick the file, choose the switches you want, and run it.
 
-Home Assistant checks the file and the printer first. If anything is wrong it sends nothing and
+Home Assistant checks the file and the printer first. If something is wrong, it sends nothing and
 tells you why in one sentence. If all is well it sends the file, starts the print and shows a
 **Started printing** notification.
 
@@ -110,26 +110,22 @@ Both switches change only the copy that is sent to the printer. Your file is nev
   *Stopped*. The *Print event* entity fires `clear_ready` when cooling starts and `clear_done`
   when the bed is cool.
 - While it waits, the nozzle is held at 140 °C and the printer takes no temperature or fan changes.
-- Nothing touches the part, and the print is never resumed: the wait is ended with a stop.
 - The file must be sliced for this printer, give its height, and have no pause of its own.
   Otherwise it is refused; turn the switch off to print it normally.
 
 **Skip the purge line, in detail**
 
-- The head makes the same moves; only the filament is left out. The printer has already purged
-  into its chute by then.
+- The head makes the same moves; only the filament is left out.
 - The very start of the first layer can come out a little thin. Try it on a part where that does
   not matter first.
-- Works on files from the Anycubic slicer. A file whose purge line is not recognized is refused
-  before anything is sent.
+- Works on files from the Anycubic slicer. If the purge line cannot be found in the file, it
+  is refused before anything is sent.
 
 ### Print again
 
 The **Print again** button (or action `anycubic.print_again`) starts the last file sent from Home
 Assistant again, from the copy still on the printer. It prints your original file, without either
-switch: to cool down or skip the purge line, send the file again. Home Assistant keeps only the
-file's name and a few details, across restarts. If the file was deleted from the printer, send it
-again.
+switch: to cool down or skip the purge line, send the file again. If the file was deleted from the printer, send it again.
 
 ### Bed needs clearing
 
@@ -151,8 +147,8 @@ is on, Print a file and Print again refuse. Take the part off, then press **Bed 
 - **Without an ACE**, the file must use one filament, printed from the external spool.
 - The loaded material must be set on the printer.
 - The print starts without the printer's auto-leveling step.
-- On the printer, characters other than letters, digits, spaces and `. _ ( ) + -` in the name
-  become `_`. Names containing `-ha-pushoff` are reserved.
+- In the file name, anything other than letters, digits, spaces and `. _ ( ) + -` is changed to
+  `_` on the printer.
 
 Only Home Assistant **administrators** can print. With one printer set up, the printer field is
 optional.
@@ -238,56 +234,50 @@ automation:
 
 </details>
 
-## Print from a slicer (OctoPrint-compatible API)
+## Print from a slicer
 
-Home Assistant can look like an OctoPrint server, so OrcaSlicer, PrusaSlicer and other slicers can
-send a file straight to the printer (**Upload** or **Upload and Print**). The file goes through the
-same guards as the `print_file` action (printer idle, bed clear, file and filament checks), and a
-refusal comes back as the slicer's error message.
+You can send a file from your slicer straight to the printer through Home Assistant. The slicer
+uses its [OctoPrint](https://docs.octoprint.org/en/master/api/index.html) connection to do it.
 
-In the slicer, add a physical printer:
+Works with [OrcaSlicer](https://github.com/SoftFever/OrcaSlicer) (tested) and other slicers that
+can send to OctoPrint. [PrintGuard](https://github.com/oliverbravery/PrintGuard) can watch the
+camera and pause a failing print.
 
-| Field | Value |
-|---|---|
-| Host type | `OctoPrint` (OrcaSlicer: `Octo/Klipper`) |
-| Host | `http://<home-assistant>:8123/api/anycubic/octoprint` |
-| API key | a Home Assistant access token (a long-lived token from your profile: Profile, Security) of an **administrator** |
+### Set it up
 
-With more than one printer, add the printer's serial number or name:
-`http://<home-assistant>:8123/api/anycubic/octoprint/<serial>`.
+1. In Home Assistant, go to **Settings → Devices & services → Anycubic → Configure** and turn on
+   **Allow slicer uploads**. It is off by default, and it is a separate setting for each printer.
+2. Make a long-lived access token: open your profile, then **Security → Long-lived access
+   tokens**. Your Home Assistant user must be an administrator.
+3. In the slicer, add a printer with these settings:
 
-What is supported: the version, server, connection and settings calls the **Test** button makes;
-`GET /api/printer` and `GET /api/job` (state, temperatures, progress; after a fault the printer
-reads `Operational` and `GET /api/job` carries the fault in its `error` field until the next
-print; a job paused by a fault reads `Paused`); `GET /api/files` (the last file sent);
-`POST /api/files/local` (upload, with `print=true` to start it; without it, the file is only
-stored, even while a print is running, and becomes the file `start` and Print again use);
-`POST /api/printer/tool` and `/bed` (set a target temperature, with or without a print running), and `POST /api/job` with
-`start` (print the last file again), `cancel` and `pause` (pause, resume, toggle). A token that
-is not an administrator's can read the state but cannot upload or control. Only the models that can
-print from Home Assistant accept an upload, as with the action.
+   | Setting | Value |
+   | --- | --- |
+   | Host type | `OctoPrint` (OrcaSlicer: `Octo/Klipper`) |
+   | Host | `http://<home-assistant>:8123/api/anycubic/octoprint` |
+   | API key | the token from step 2 |
 
-The camera is advertised in `/api/settings`, to an administrator's token only, straight to the
-printer and not through Home Assistant, so a tool such as printGuard needs no token for it. With
-**Camera source** set to **Printer camera** it is the printer's own stream URL (for example
-`http://<printer>:18088/flv`); the stock camera only serves while a capture is running, that is,
-while a camera entity is being watched. With **Camera source** set to **Rinkhals camera** it is the
-Rinkhals feed, on any model: `http://<printer>:8080/?action=stream`, with the snapshot at
-`http://<printer>:8080/?action=snapshot`.
+4. Press **Test**.
 
-A refused upload is answered as early as possible. A printer that is not reporting, or one that
-another file is being sent to, is refused before the file is read; so is a busy printer asked to
-start, when the slicer sends `print` before the file (sent after it, the file is read, then
-refused and deleted). Only one upload per printer is received at a time, a request is limited
-to 101 MB in all (64 KB of it for the form's own headers), an upload that sends nothing for a
-minute is ended, and so is one that takes more than five minutes in all. A file sent during a
-print under the running job's own name is refused: `part.gcode`, `part.3mf` and
-`part.gcode.3mf` count as one name, in any case, since the printer stores an archive's plate as
-`part.gcode`. Give it another name. If the printer is busy and does not say which file it is
-printing, a file sent without a start is refused until it does.
+With more than one printer, add the printer's name or serial number to the end of the host, like
+this: `http://<home-assistant>:8123/api/anycubic/octoprint/<name-or-serial>`.
 
-Not supported: file listing and deletion on the printer, the sliced file's plate selection,
-multi-file uploads.
+### What you can do
+
+- Upload a file, or upload it and start the print.
+- Start, pause and cancel a print.
+- Set the nozzle and bed temperature. On the Kobra S1 and S1 Max this also works when the printer
+  is idle (it preheats). On other models it works only during a print.
+- Use the camera: the printer's own camera, or the Rinkhals camera when **Camera source** is set
+  to **Rinkhals camera**.
+
+### If an upload is refused
+
+- **The printer is busy, or the bed needs clearing.** The same checks apply as when you print from
+  Home Assistant. See [Bed needs clearing](#bed-needs-clearing).
+- **You sent a file during a print, and it has the same name as the file that is printing.** Give
+  it another name.
+- **Slicer uploads are off.** Turn on **Allow slicer uploads** (step 1 above).
 
 ## Entities
 
@@ -309,7 +299,7 @@ can also be set on an idle printer, sent as the slicer's preheat; other models a
 during a print. **Fans and print speed can be changed only during a print**: the printer applies
 them to the running job and ignores them when idle.
 
-The ACE is checked every 30 seconds; everything else updates as soon as the printer reports it.
+The ACE updates every 30 seconds. Everything else updates right away.
 
 ## Print events and notifications
 
@@ -337,7 +327,7 @@ automation:
           message: "{{ state_attr('event.anycubic_kobra_3_print_event', 'reason') }}"
 ```
 
-Reason codes seen on real printers so far: 10401 *Paused by user*, 10601 *Stopped by user*, 11518
+Reason codes seen so far: 10401 *Paused by user*, 10601 *Stopped by user*, 11518
 *Filament is stuck*. Other names come from Anycubic's
 [error code pages](https://wiki.anycubic.com/en/error-codes/11518-code/k3). If you see a code with
 no English name, please open an issue with it.
@@ -357,7 +347,7 @@ default device names.
   printer and submit the prompt.
 - **Cannot connect during setup:** the error names the step that failed. Check the IP address,
   that LAN Mode is on, and that the printer firmware is up to date.
-- **Printer unavailable after its IP changed:** ⋮ → **Reconfigure** on the integration.
+- **Printer unavailable after its IP address changed:** ⋮ → **Reconfigure** on the integration.
 - **Loaded slot shows "None":** no filament is in the toolhead.
 - **Camera will not play:** make sure `ffmpeg` is available and the printer's stream port is
   reachable from Home Assistant (18088 on most models).
@@ -377,10 +367,8 @@ to return to the stock stream.
 
 ## How it works
 
-LAN Mode runs a local MQTT broker on the printer (TLS, port 9883). The printer sends its status
-there and takes commands there. The login is fetched each time the integration connects and is
-never saved, so nothing sensitive is stored in Home Assistant. Files are sent straight to the
-printer over your network.
+Home Assistant talks to the printer directly over your home network. Nothing goes through the
+cloud, and files are sent straight to the printer.
 
 ## Feedback and requests
 
