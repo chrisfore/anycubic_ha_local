@@ -306,7 +306,7 @@ the printer's **Device UI** setting in OrcaSlicer.
 Rinkhals adds Moonraker to the printer. Through it, OrcaSlicer can pull your ACE filament onto
 the **Prepare** screen, and the **Device** tab can still show this page.
 
-1. In OrcaSlicer, open **Preferences**. Under **Experimental Features** (turn on **Developer mode**
+1. In OrcaSlicer, open **Preferences** (on a Mac: **OrcaSlicer → Settings**). Under **Experimental Features** (turn on **Developer mode**
    if you do not see it), tick **Use printer agents instead of print hosts**.
 2. In the printer settings (**Basic information**, Advanced mode), set **Printer Agent** to
    **Moonraker**.
