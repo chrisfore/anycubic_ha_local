@@ -277,6 +277,8 @@ camera and pause a failing print.
    | Host | `http://<home-assistant>:8123/api/anycubic/octoprint` |
    | API key | the token from step 2 |
 
+   If Home Assistant uses HTTPS, use its name (for example `https://homeassistant.example.com:8123`), not its IP address; OrcaSlicer's Device tab stays blank with the IP address.
+
 4. Press **Test**.
 
 With more than one printer, add the printer's name or serial number to the end of the host, like
@@ -291,7 +293,10 @@ this: `http://<home-assistant>:8123/api/anycubic/octoprint/<name-or-serial>`.
 - Use the camera: the printer's own camera, or the Rinkhals camera when **Camera source** is set
   to **Rinkhals camera**.
 - See the printer in OrcaSlicer's **Device** tab: status, progress, temperatures, the live camera,
-  and **Pause** / **Stop**. Only an administrator's key can pause or stop.
+  and **Pause** / **Stop**. On the Kobra S1 and S1 Max there is also a chamber **Light** button.
+  With an ACE attached, the tab shows each slot's filament, color and amount left, the box's
+  humidity and temperature, and lets you start or stop drying (35–65 °C, 1–12 hours) and turn
+  auto-feed on or off. Only an administrator's key can use these buttons.
 
 Tip: to see your full Home Assistant dashboard in the **Device** tab instead, put its address in
 the printer's **Device UI** setting in OrcaSlicer.

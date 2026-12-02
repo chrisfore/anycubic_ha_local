@@ -17,7 +17,7 @@
   [hidden] { display: none !important; }
   body { margin: 0; font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
          background: var(--bg); color: var(--text); }
-  .wrap { max-width: 1100px; margin: 0 auto; padding: 16px; display: grid; gap: 16px;
+  .wrap { max-width: 1100px; overflow-x: hidden; margin: 0 auto; padding: 16px; display: grid; gap: 16px;
           grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); }
   @media (max-width: 760px) { .wrap { grid-template-columns: 1fr; } }
   header { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
@@ -55,7 +55,33 @@
            border: 1px solid var(--line); background: var(--card); color: var(--text); }
   button:disabled { opacity: 0.45; cursor: default; }
   button.stop { color: var(--stop); border-color: color-mix(in srgb, var(--stop) 45%, var(--line)); }
-  .side { display: grid; gap: 16px; align-content: start; }
+  .side, .left, .stack { display: grid; gap: 16px; align-content: start; }
+  button.light.on { background: #fff3c4; border-color: #e8cf6a; color: #5a4a00; }
+  .ace .head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .ace .meta { color: var(--muted); font-size: 13px; text-align: right; }
+  .slots { display: grid; gap: 6px; margin-top: 8px; }
+  .slot { display: grid; grid-template-columns: 22px 18px 1fr auto; align-items: center; gap: 8px;
+          padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; font-size: 14px; }
+  .slot.loaded { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+  .sw { width: 18px; height: 18px; border-radius: 50%; border: 1px solid rgba(0,0,0,.2); }
+  .sw.none { background: transparent; border: 1px dashed var(--muted); }
+  .slot .n { color: var(--muted); font-size: 12px; }
+  .slot .pct { color: var(--muted); font-size: 13px; }
+  .tag { font-size: 11px; font-weight: 700; color: var(--accent); margin-left: 6px; }
+  .empty { color: var(--muted); }
+  .acectl { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
+  .ctlrow { display: flex; align-items: center; gap: 8px; font-size: 14px; flex-wrap: wrap; }
+  .ctlrow .grow { flex: 1; min-width: 0; }
+  .step { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 8px; }
+  .step button { flex: none; padding: 4px 10px; border: 0; background: transparent; }
+  .step span { min-width: 46px; text-align: center; font-weight: 600; }
+  .ctlrow button.small { flex: none; padding: 6px 12px; }
+  button.switch { flex: none; width: 38px; height: 22px; padding: 0; border: 0; border-radius: 11px;
+                  background: var(--line); position: relative; }
+  button.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
+                         border-radius: 50%; background: #fff; }
+  button.switch[aria-pressed="true"] { background: var(--accent); }
+  button.switch[aria-pressed="true"]::after { left: auto; right: 3px; }
   footer { grid-column: 1 / -1; color: var(--muted); font-size: 12px; text-align: center; }
 </style>
 </head>
@@ -68,9 +94,23 @@
 
   <div class="message" id="message" role="alert" hidden></div>
 
-  <div class="card camera">
-    <div class="frame" id="frame"><span id="camnote">Loading the camera</span><img id="cam" alt="Live camera" hidden></div>
-    <div class="cap"><span>Camera</span><span id="source"></span></div>
+  <div class="left">
+    <div class="card camera">
+      <div class="frame" id="frame"><span id="camnote">Loading the camera</span><img id="cam" alt="Live camera" hidden></div>
+      <div class="cap"><span>Camera</span><span id="source"></span></div>
+    </div>
+
+    <div class="card buttons" id="controls">
+      <button type="button" id="pause" disabled>Pause</button>
+      <button type="button" class="stop" id="stop" disabled>Stop</button>
+      <button type="button" class="light" id="light" hidden>Light off</button>
+    </div>
+
+    <div class="card buttons" id="confirm" hidden>
+      <div class="ask">Stop this print?</div>
+      <button type="button" class="stop" id="stop-yes">Stop</button>
+      <button type="button" id="stop-no">Keep printing</button>
+    </div>
   </div>
 
   <div class="side">
@@ -92,16 +132,7 @@
       </div>
     </div>
 
-    <div class="card buttons" id="controls">
-      <button type="button" id="pause" disabled>Pause</button>
-      <button type="button" class="stop" id="stop" disabled>Stop</button>
-    </div>
-
-    <div class="card buttons" id="confirm" hidden>
-      <div class="ask">Stop this print?</div>
-      <button type="button" class="stop" id="stop-yes">Stop</button>
-      <button type="button" id="stop-no">Keep printing</button>
-    </div>
+    <div class="stack" id="aces" hidden></div>
   </div>
 
   <footer>Anycubic Local Control &middot; Home Assistant &middot; updates every few seconds</footer>
@@ -127,6 +158,9 @@
   var FAILED = "The request did not succeed.";
   var CAMERA_OFF = "Camera unavailable";
   var DASH = "–";
+  /* The drying entities' ranges. */
+  var TEMP_MIN = 35, TEMP_MAX = 65, TEMP_STEP = 5, TEMP_DEFAULT = 55;
+  var HOURS_MIN = 1, HOURS_MAX = 12, HOURS_DEFAULT = 4;
 
   function $(id) { return document.getElementById(id); }
   function text(id, value) { $(id).textContent = value; }
@@ -138,6 +172,8 @@
   var cameraShown = false;
   var stopped = false;
   var timers = [];
+  var lightOn = null;
+  var aces = {};
 
   /* Is OrcaSlicer's wrapper in place? Its script runs before this one when it reloads the
      page, and could run after it, so both are checked. */
@@ -222,6 +258,8 @@
     $("stop-yes").disabled = inFlight;
     $("stop-no").disabled = inFlight;
     if (!canStop) { $("confirm").hidden = true; }
+    $("light").disabled = inFlight;
+    Object.keys(aces).forEach(function (id) { aceButtons(aces[id]); });
   }
 
   function clearJob(label) {
@@ -287,6 +325,7 @@
     message(value);
     clearJob(DASH);
     showTemperatures(null);
+    showStatus(null);
     if (!cameraShown) { noCamera(CAMERA_OFF); }
     buttons();
   }
@@ -312,6 +351,14 @@
           if (printer.status === 401) { stop(); return null; }
           if (printer.ok) { return printer.json().then(showTemperatures); }
           showTemperatures(null);
+          return null;
+        });
+      }).then(function () {
+        if (stopped) { return null; }
+        return call("api/anycubic/status").then(function (extra) {
+          if (extra.status === 401) { stop(); return null; }
+          if (extra.ok) { return extra.json().then(showStatus); }
+          showStatus(null);
           return null;
         });
       }).then(function () {
@@ -367,11 +414,12 @@
     if (!stopped && Date.now() - cameraAsked > 10000) { camera(); }
   });
 
-  function send(body) {
+  /* Every button goes through here: one request at a time, all buttons disabled meanwhile. */
+  function post(rel, body) {
     if (inFlight || stopped) { return; }
     inFlight = true;
     buttons();
-    call("api/job", { method: "POST", body: body }).then(function (resp) {
+    call(rel, { method: "POST", body: body }).then(function (resp) {
       if (resp.status === 401) { stop(); return null; }
       if (resp.ok) { message(""); return null; }
       return refusal(resp).then(message);
@@ -386,7 +434,7 @@
   }
 
   $("pause").addEventListener("click", function () {
-    send({ command: "pause", action: state === "Paused" ? "resume" : "pause" });
+    post("api/job", { command: "pause", action: state === "Paused" ? "resume" : "pause" });
   });
   $("stop").addEventListener("click", function () {
     $("confirm").hidden = false;
@@ -395,8 +443,212 @@
     $("confirm").hidden = true;
   });
   $("stop-yes").addEventListener("click", function () {
-    send({ command: "cancel" });
+    post("api/job", { command: "cancel" });
   });
+
+  $("light").addEventListener("click", function () {
+    post("api/anycubic/light", { on: lightOn !== true });
+  });
+
+  /* --- the chamber light and the ACE units ------------------------------------------ */
+
+  function el(tag, cls, value) {
+    var node = document.createElement(tag);
+    if (cls) { node.className = cls; }
+    if (value !== undefined) { node.textContent = value; }
+    return node;
+  }
+
+  function button(cls, label) {
+    var node = el("button", cls, label);
+    node.type = "button";
+    return node;
+  }
+
+  function number(value) {
+    return typeof value === "number" && isFinite(value) && value >= 0;
+  }
+
+  /* Only exactly #rrggbb reaches a style. */
+  function slotColor(value) {
+    return typeof value === "string" && /^#[0-9a-fA-F]{6}$/.test(value) ? value : null;
+  }
+
+  function clamp(value, low, high) { return Math.max(low, Math.min(high, value)); }
+
+  function stepper(onMinus, onPlus) {
+    var box = el("span", "step");
+    var minus = button("", "−");
+    var value = el("span", "");
+    var plus = button("", "+");
+    minus.addEventListener("click", onMinus);
+    plus.addEventListener("click", onPlus);
+    box.appendChild(minus);
+    box.appendChild(value);
+    box.appendChild(plus);
+    return { root: box, minus: minus, value: value, plus: plus };
+  }
+
+  function aceCard(id) {
+    var v = { id: id, temp: TEMP_DEFAULT, hours: HOURS_DEFAULT, touched: false, doc: null };
+    v.root = el("div", "card ace");
+    var head = el("div", "head");
+    v.name = el("div", "label");
+    v.meta = el("div", "meta");
+    head.appendChild(v.name);
+    head.appendChild(v.meta);
+    v.root.appendChild(head);
+    v.slots = el("div", "slots");
+    v.root.appendChild(v.slots);
+    var ctl = el("div", "acectl");
+    v.dryRow = el("div", "ctlrow");
+    v.dryText = el("span", "grow");
+    v.dry = button("small", "Start drying");
+    v.dryRow.appendChild(v.dryText);
+    v.dryRow.appendChild(v.dry);
+    v.stepRow = el("div", "ctlrow");
+    v.tempStep = stepper(function () { setTemp(v, v.temp - TEMP_STEP); },
+                         function () { setTemp(v, v.temp + TEMP_STEP); });
+    v.hourStep = stepper(function () { setHours(v, v.hours - 1); },
+                         function () { setHours(v, v.hours + 1); });
+    v.stepRow.appendChild(v.tempStep.root);
+    v.stepRow.appendChild(v.hourStep.root);
+    var feedRow = el("div", "ctlrow");
+    feedRow.appendChild(el("span", "grow", "Auto-feed"));
+    v.feed = button("switch");
+    v.feed.setAttribute("aria-label", "Auto-feed");
+    feedRow.appendChild(v.feed);
+    ctl.appendChild(v.dryRow);
+    ctl.appendChild(v.stepRow);
+    ctl.appendChild(feedRow);
+    v.root.appendChild(ctl);
+    v.dry.addEventListener("click", function () {
+      if (dryingNow(v)) {
+        post("api/anycubic/ace/drying", { box: v.id, action: "stop" });
+      } else {
+        post("api/anycubic/ace/drying", { box: v.id, action: "start", temp: v.temp, hours: v.hours });
+      }
+    });
+    v.feed.addEventListener("click", function () {
+      post("api/anycubic/ace/auto_feed", { box: v.id, on: !(v.doc && v.doc.auto_feed === true) });
+    });
+    showSteppers(v);
+    return v;
+  }
+
+  function dryingNow(v) {
+    return !!(v.doc && v.doc.drying && v.doc.drying.active === true);
+  }
+
+  function setTemp(v, value) {
+    v.temp = clamp(value, TEMP_MIN, TEMP_MAX);
+    v.touched = true;
+    showSteppers(v);
+  }
+
+  function setHours(v, value) {
+    v.hours = clamp(value, HOURS_MIN, HOURS_MAX);
+    v.touched = true;
+    showSteppers(v);
+  }
+
+  function showSteppers(v) {
+    v.tempStep.value.textContent = v.temp + "°";
+    v.hourStep.value.textContent = v.hours + " h";
+    aceButtons(v);
+  }
+
+  function aceButtons(v) {
+    v.dry.disabled = inFlight;
+    v.feed.disabled = inFlight;
+    v.tempStep.minus.disabled = inFlight || v.temp <= TEMP_MIN;
+    v.tempStep.plus.disabled = inFlight || v.temp >= TEMP_MAX;
+    v.hourStep.minus.disabled = inFlight || v.hours <= HOURS_MIN;
+    v.hourStep.plus.disabled = inFlight || v.hours >= HOURS_MAX;
+  }
+
+  function slotRow(slot, loadedSlot) {
+    var loaded = number(slot.index) && slot.index === loadedSlot;
+    var row = el("div", loaded ? "slot loaded" : "slot");
+    var dot = el("span", "sw");
+    var color = slotColor(slot.color);
+    if (color) { dot.style.backgroundColor = color; } else { dot.className = "sw none"; }
+    row.appendChild(dot);
+    row.appendChild(el("span", "n", number(slot.index) ? String(slot.index + 1) : ""));
+    var material = typeof slot.material === "string" && slot.material;
+    var name = el("span", material ? "" : "empty", material || "Empty");
+    if (loaded) { name.appendChild(el("span", "tag", "LOADED")); }
+    row.appendChild(name);
+    row.appendChild(el("span", "pct", number(slot.remaining) ? Math.round(slot.remaining) + "%" : ""));
+    return row;
+  }
+
+  function showAce(v, doc) {
+    v.doc = doc;
+    v.name.textContent = typeof doc.name === "string" && doc.name ? doc.name : "ACE";
+    var drying = doc.drying;
+    var active = dryingNow(v);
+    var parts = [];
+    if (number(doc.humidity)) { parts.push(Math.round(doc.humidity) + "% humidity"); }
+    if (number(doc.temp)) { parts.push(Math.round(doc.temp) + "°"); }
+    var left = drying && number(drying.remaining_minutes) && drying.remaining_minutes > 0
+      ? minutes(drying.remaining_minutes) : null;
+    if (drying) {
+      parts.push(active ? (left ? "drying, " + left + " left" : "drying") : "not drying");
+    }
+    v.meta.textContent = parts.join(" · ");
+    while (v.slots.firstChild) { v.slots.removeChild(v.slots.firstChild); }
+    var loadedSlot = number(doc.loaded_slot) ? doc.loaded_slot : null;
+    (Array.isArray(doc.slots) ? doc.slots : []).forEach(function (slot) {
+      if (slot && typeof slot === "object") { v.slots.appendChild(slotRow(slot, loadedSlot)); }
+    });
+    v.dryRow.hidden = !drying;
+    v.stepRow.hidden = !drying;
+    if (drying) {
+      v.dryText.textContent = active
+        ? "Drying · " + (left ? left + " left" : "running") : "Drying · not running";
+      v.dry.textContent = active ? "Stop drying" : "Start drying";
+      v.dry.className = active ? "small stop" : "small";
+      var target = drying.target;
+      if (!v.touched && number(target) && target >= TEMP_MIN && target <= TEMP_MAX
+          && (target - TEMP_MIN) % TEMP_STEP === 0) {
+        v.temp = target;
+      }
+    }
+    v.feed.setAttribute("aria-pressed", doc.auto_feed === true ? "true" : "false");
+    showSteppers(v);
+  }
+
+  function showStatus(doc) {
+    var light = doc && doc.light;
+    var available = !!(light && light.available === true);
+    lightOn = available && typeof light.on === "boolean" ? light.on : null;
+    var lamp = $("light");
+    lamp.hidden = !available;
+    lamp.textContent = lightOn ? "Light on" : "Light off";
+    lamp.className = lightOn ? "light on" : "light";
+    var list = doc && Array.isArray(doc.ace) ? doc.ace : [];
+    var seen = {};
+    var box = $("aces");
+    list.forEach(function (entry) {
+      if (!entry || typeof entry !== "object" || typeof entry.id !== "number") { return; }
+      var key = String(entry.id);
+      if (seen[key]) { return; }
+      seen[key] = true;
+      if (!aces[key]) {
+        aces[key] = aceCard(entry.id);
+        box.appendChild(aces[key].root);
+      }
+      showAce(aces[key], entry);
+    });
+    Object.keys(aces).forEach(function (key) {
+      if (!seen[key]) {
+        box.removeChild(aces[key].root);
+        delete aces[key];
+      }
+    });
+    box.hidden = !Object.keys(aces).length;
+  }
 
   function start() {
     poll();

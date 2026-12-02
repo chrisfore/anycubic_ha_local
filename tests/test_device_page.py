@@ -272,8 +272,8 @@ def test_the_page_never_calls_the_api_without_the_key():
     assert page.count("window.fetch(") == 1
     assert "if (stopped || !keyed()) {" in page
     # A 401 anywhere stops polling and camera refreshes for good.
-    # (the job and printer polls, the camera and the buttons)
-    assert page.count("status === 401) { stop(); return null; }") == 4
+    # (the job, printer and status polls, the camera and the buttons)
+    assert page.count("status === 401) { stop(); return null; }") == 5
     assert "function stop()" in page and "stopped = true;" in page
     assert "window.clearInterval(" in page
 

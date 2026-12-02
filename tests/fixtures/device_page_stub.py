@@ -14,6 +14,13 @@ Config keys:
           wrapper on the first load, then the reload with this one's)
   job     printing or idle
   camera  the address the camera route gives (default: a camera proxy address)
+  ace     the ACE unit the status route reports: ready (default), drying, none, badcolor
+          (slot colors the page must not use)
+  light   the chamber light: on (default), off, none (a printer without one)
+  post401 the light, drying and auto-feed routes answer 401
+  click   CSS selectors the page clicks, one every 700 ms from click_ms (default 6000)
+          after load, as a user would. Each POST body is logged to <request log>.posts
+          as "path json"; the light, drying and auto-feed routes change what status reports.
 """
 import json
 import sys
@@ -35,6 +42,8 @@ FRAME = (b'<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720">'
          b'<rect width="1280" height="720" fill="#3b4148"/>'
          b'<circle cx="640" cy="380" r="140" fill="#596069"/></svg>')
 loads = {"count": 0}
+POSTS = Path(str(LOG) + ".posts")
+STATE = {"light": CFG.get("light", "on"), "ace": CFG.get("ace", "ready"), "auto_feed": True}
 
 
 def orca(key: str) -> str:
@@ -74,6 +83,12 @@ async def page(request: web.Request) -> web.Response:
     elif inject == "stale_flow":
         head = tag(orca("old-key") + RELOAD) if first else tag(orca(GOOD))
     html = PAGE.replace("__NONCE__", NONCE).replace("<head>", "<head>" + head, 1)
+    if CFG.get("click"):
+        tail += tag("window.addEventListener('load', function () { var list = "
+                    + json.dumps(CFG["click"]) + "; var i = 0; window.setTimeout(function next() {"
+                    " var node = document.querySelector(list[i]); if (node) { node.click(); }"
+                    " i += 1; if (i < list.length) { window.setTimeout(next, 700); } }, "
+                    + str(int(CFG.get("click_ms", 6000))) + "); });")
     html = html.replace("</body>", tail + "</body>", 1)
     log(request, 200)
     return web.Response(text=html, content_type="text/html",
@@ -123,6 +138,68 @@ async def camera(request: web.Request) -> web.Response:
     return web.json_response({"url": CFG.get("camera", CAMERA), "source": "Rinkhals camera"})
 
 
+def _slots(colors) -> list:
+    materials = ("PLA", "PETG", "PLA", None)
+    remaining = (72, 40, 95, None)
+    return [{"index": i, "material": materials[i], "color": colors[i],
+             "remaining": remaining[i], "loaded": materials[i] is not None}
+            for i in range(4)]
+
+
+def _status() -> dict:
+    light = STATE["light"]
+    doc = {"light": {"available": light != "none",
+                     "on": None if light == "none" else light == "on"}, "ace": []}
+    kind = STATE["ace"]
+    if kind == "none":
+        return doc
+    colors = ["#f2f2f2", "#1d1d1d", "#d64545", None]
+    if kind == "badcolor":
+        colors = ["red", "#12345", "#d64545;background:url(/x)", "javascript:x"]
+    drying = kind == "drying"
+    doc["ace"] = [{
+        "id": 0, "name": "ACE 2", "humidity": 28 if not drying else 19, "temp": 31 if not drying
+        else 54, "drying": {"active": drying, "target": 50 if drying else 0,
+                            "remaining_minutes": 200 if drying else 0},
+        "auto_feed": STATE["auto_feed"], "loaded_slot": 0, "slots": _slots(colors)}]
+    return doc
+
+
+async def status(request: web.Request) -> web.Response:
+    if (answer := refused(request)) is not None:
+        return answer
+    return web.json_response(_status())
+
+
+async def button(request: web.Request) -> web.Response:
+    if CFG.get("post401"):
+        # The key revoked between a poll and a button press.
+        log(request, 401)
+        return web.Response(status=401, text="The API key must be a Home Assistant access token.")
+    if (answer := refused(request)) is not None:
+        return answer
+    body = await request.json()
+    with POSTS.open("a") as out:
+        out.write(f"{request.path} {json.dumps(body, sort_keys=True)}\n")
+    # The printer's own path starts with /api/anycubic too: the last one is the route.
+    route = request.path.rsplit("/api/anycubic/", 1)[1]
+    if route == "light":
+        STATE["light"] = "on" if body.get("on") else "off"
+    elif route == "ace/drying":
+        STATE["ace"] = "drying" if body.get("action") == "start" else "ready"
+    elif route == "ace/auto_feed":
+        STATE["auto_feed"] = bool(body.get("on"))
+    return web.Response(status=204)
+
+
+async def job_post(request: web.Request) -> web.Response:
+    if (answer := refused(request)) is not None:
+        return answer
+    with POSTS.open("a") as out:
+        out.write(f"{request.path} {json.dumps(await request.json(), sort_keys=True)}\n")
+    return web.Response(status=204)
+
+
 async def anything(request: web.Request) -> web.Response:
     """Every other path: the camera frame at the proxy address, 404 elsewhere."""
     if request.path == CAMERA.split("?")[0]:
@@ -138,5 +215,9 @@ for base in (BASE, BASE + "/{printer}"):
     app.router.add_get(base + "/api/job", job)
     app.router.add_get(base + "/api/printer", printer)
     app.router.add_get(base + "/api/anycubic/camera", camera)
+    app.router.add_get(base + "/api/anycubic/status", status)
+    app.router.add_post(base + "/api/job", job_post)
+    for route in ("light", "ace/drying", "ace/auto_feed"):
+        app.router.add_post(base + "/api/anycubic/" + route, button)
 app.router.add_route("*", "/{tail:.*}", anything)
 web.run_app(app, host="127.0.0.1", port=PORT, print=None)

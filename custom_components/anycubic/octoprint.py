@@ -20,6 +20,9 @@ What it answers (the OctoPrint 1.x REST API, the part slicers and dashboards use
 * ``POST /api/job``: ``start`` (print the last file again), ``cancel``, ``pause``
 * ``GET  /api/anycubic/camera``: the address of the printer's camera through Home
   Assistant's camera proxy, for the page below
+* ``GET  /api/anycubic/status``: the chamber light and the attached ACE units, for the page
+* ``POST /api/anycubic/light``, ``/api/anycubic/ace/drying``, ``/api/anycubic/ace/auto_feed``:
+  the page's light, drying and auto-feed buttons, sent as the matching entities send them
 
 The host itself (``GET`` on the base path, with or without a printer) is a small printer
 page: OrcaSlicer's Device tab opens it. The page is static and needs no token; its script
@@ -37,6 +40,7 @@ import asyncio
 import contextlib
 import logging
 import math
+import re
 import secrets
 import shutil
 import tempfile
@@ -67,14 +71,18 @@ from .actions import (
     printer_entries,
 )
 from .anycubic_local.const import JOB_PHASES
+from .anycubic_local.models import LightState
 from .const import (
     CAMERA_MODELS,
     CAMERA_SOURCE_RINKHALS,
     CONF_CAMERA_SOURCE,
     CONF_SLICER_API,
     DOMAIN,
+    ENCLOSED_MODELS,
     MODEL_NAMES,
     SLICER_API_DEFAULT,
+    ace_device_name,
+    box_has_dryer,
 )
 from .coordinator import AnycubicCoordinator
 from .definitions import PRINTER_NUMBERS
@@ -784,6 +792,206 @@ class CameraView(_OctoView):
         return self.json({"url": url, "source": source}, headers=headers)
 
 
+# --- the page's ACE card and chamber light ------------------------------------------------
+
+DRYING_TEMP_RANGE = (35, 65, 5)     # as the drying temperature entity: min, max, step (°C)
+DRYING_HOURS_RANGE = (1, 12)        # as the drying time entity (h)
+_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
+
+
+def _color(value) -> str | None:
+    """A slot's color only as exactly #rrggbb: the page puts it in a style."""
+    return value if isinstance(value, str) and _COLOR.fullmatch(value) else None
+
+
+def _flag(value) -> bool | None:
+    """A 0/1 the printer reports (auto-feed) as a bool; anything else is unknown."""
+    if isinstance(value, bool):
+        return value
+    return bool(value) if isinstance(value, int) and value in (0, 1) else None
+
+
+def _attached(coordinator: AnycubicCoordinator) -> list:
+    """The boxes attached right now. data.ace keeps every box ever seen."""
+    if coordinator.ace_present is False:
+        return []
+    ids = coordinator.attached_box_ids
+    return sorted((box for box in coordinator.data.ace if box.id in ids),
+                  key=lambda box: box.id)
+
+
+def _has_light(coordinator: AnycubicCoordinator) -> bool:
+    return coordinator.hs.model_id in ENCLOSED_MODELS
+
+
+def _box_document(box) -> dict:
+    dryer = box_has_dryer(box.id)
+    return {
+        "id": box.id,
+        "name": ace_device_name(box.id, box.model_id),
+        # A feed-only unit reports a constant 0 for these: shown as unknown.
+        "humidity": _count(box.humidity) if dryer else None,
+        "temp": _count(box.temp) if dryer else None,
+        "drying": {
+            "active": box.drying_active if isinstance(box.drying_active, bool) else None,
+            "target": _count(box.drying_target),
+            "remaining_minutes": _count(box.drying_remaining),
+        } if dryer else None,
+        "auto_feed": _flag(box.auto_feed),
+        "loaded_slot": _count(box.loaded_slot),
+        "slots": [{
+            "index": _count(slot.index),
+            "material": slot.material if isinstance(slot.material, str) and slot.material
+            else None,
+            "color": _color(slot.color_hex),
+            "remaining": _count(slot.remaining),
+            "loaded": slot.loaded is True,
+        } for slot in sorted(box.slots.values(), key=lambda slot: _count(slot.index) or 0)],
+    }
+
+
+def status_document(coordinator: AnycubicCoordinator) -> dict:
+    light = _has_light(coordinator)
+    on = coordinator.data.light.on if light else None
+    return {"light": {"available": light, "on": on if isinstance(on, bool) else None},
+            "ace": [_box_document(box) for box in _attached(coordinator)]}
+
+
+def _whole(value, low: int, high: int, step: int = 1) -> int | None:
+    """An int (or a float with no fraction) from low to high on the step; else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or value != int(value):
+        return None
+    value = int(value)
+    return value if low <= value <= high and (value - low) % step == 0 else None
+
+
+class StatusView(_OctoView):
+    """GET /api/anycubic/status: the chamber light and the attached ACE units, for the page."""
+
+    path = "/api/anycubic/status"
+
+    async def get(self, request: web.Request, printer: str | None = None) -> web.Response:
+        hass = request.app[KEY_HASS]
+        _authorize(hass, request, printer)
+        coordinator = _printer(hass, printer)
+        return self.json(status_document(coordinator), headers={"Cache-Control": "no-store"})
+
+
+class _ButtonView(_OctoView):
+    """A page button: an administrator only, and checked again after the body is read."""
+
+    async def post(self, request: web.Request, printer: str | None = None) -> web.Response:
+        hass = request.app[KEY_HASS]
+        _authorize(hass, request, printer, admin=True)
+        coordinator = _printer(hass, printer)
+        try:
+            body = await request.json()
+        except ValueError:
+            return _text(400, "Expected a JSON body.")
+        if (gone := _gone(coordinator)) is not None:
+            return gone
+        if not isinstance(body, dict):
+            return _text(400, "Expected a JSON object.")
+        try:
+            return await self.act(coordinator, body)
+        except HomeAssistantError as err:
+            return _failure(err)
+
+    async def act(self, coordinator: AnycubicCoordinator, body: dict) -> web.Response:
+        raise NotImplementedError
+
+    @staticmethod
+    def box(coordinator: AnycubicCoordinator, body: dict):
+        wanted = body.get("box")
+        if type(wanted) is not int:
+            return None
+        return next((box for box in _attached(coordinator) if box.id == wanted), None)
+
+
+_NO_BOX = "No ACE with that id is attached."
+_SILENT = "Printer is not operational"
+
+
+class LightView(_ButtonView):
+    """POST /api/anycubic/light {"on": bool}: the chamber light, as the light entity does."""
+
+    path = "/api/anycubic/light"
+
+    async def act(self, coordinator: AnycubicCoordinator, body: dict) -> web.Response:
+        if not _has_light(coordinator):
+            return _text(404, "This printer has no chamber light.")
+        on = body.get("on")
+        if not isinstance(on, bool):
+            return _text(400, "Expected {\"on\": true} or {\"on\": false}.")
+        if not coordinator.reachable:
+            return _text(409, _SILENT)
+        await coordinator.async_send_command("light", on=on)
+        # As the entity: shown at once; the printer's own light report replaces it.
+        coordinator.data.light = LightState(on=on)
+        coordinator.async_notify_write()
+        return web.Response(status=204)
+
+
+class DryingView(_ButtonView):
+    """POST /api/anycubic/ace/drying: start (temperature and hours) or stop a box's dryer,
+    as the drying switch does with the drying setpoints."""
+
+    path = "/api/anycubic/ace/drying"
+
+    async def act(self, coordinator: AnycubicCoordinator, body: dict) -> web.Response:
+        box = self.box(coordinator, body)
+        if box is None:
+            return _text(400, _NO_BOX)
+        if not box_has_dryer(box.id):
+            return _text(400, "This unit has no dryer.")
+        action = body.get("action")
+        if action not in ("start", "stop"):
+            return _text(400, "The action must be start or stop.")
+        if action == "start":
+            temp = _whole(body.get("temp"), *DRYING_TEMP_RANGE)
+            if temp is None:
+                return _text(400, "The drying temperature must be 35 to 65 °C, in steps of 5.")
+            hours = _whole(body.get("hours"), *DRYING_HOURS_RANGE)
+            if hours is None:
+                return _text(400, "The drying time must be a whole number of hours from 1 to 12.")
+        if not coordinator.reachable:
+            return _text(409, _SILENT)
+        if action == "start":
+            # Kept as the setpoints the drying entities show and the switch uses.
+            coordinator.set_drying_temp(box.id, temp)
+            coordinator.set_drying_hours(box.id, hours)
+            await coordinator.async_send_command(
+                "drying_start", target_temp=temp, duration=hours * 60, box_id=box.id)
+        else:
+            await coordinator.async_send_command("drying_stop", box_id=box.id)
+        # As the switch: shown at once, then polls reconcile.
+        box.drying_active = action == "start"
+        coordinator.async_notify_write()
+        return web.Response(status=204)
+
+
+class AutoFeedView(_ButtonView):
+    """POST /api/anycubic/ace/auto_feed {"box": id, "on": bool}, as the auto-feed switch."""
+
+    path = "/api/anycubic/ace/auto_feed"
+
+    async def act(self, coordinator: AnycubicCoordinator, body: dict) -> web.Response:
+        box = self.box(coordinator, body)
+        if box is None:
+            return _text(400, _NO_BOX)
+        on = body.get("on")
+        if not isinstance(on, bool):
+            return _text(400, "Expected {\"box\": id, \"on\": true or false}.")
+        if not coordinator.reachable:
+            return _text(409, _SILENT)
+        await coordinator.async_send_command("auto_feed", on=on, box_id=box.id)
+        box.auto_feed = 1 if on else 0
+        coordinator.async_notify_write()
+        return web.Response(status=204)
+
+
 # The printer page, read once. Static: it carries no printer data of its own.
 DEVICE_PAGE = (Path(__file__).parent / "device_page.html").read_text(encoding="utf-8")
 _NONCE = "__NONCE__"
@@ -817,7 +1025,8 @@ class PageView(HomeAssistantView):
 
 
 VIEWS = (VersionView, ServerView, ConnectionView, SettingsView, ProfilesView, PrinterView,
-         JobView, FilesView, UploadView, CameraView, PageView)
+         JobView, FilesView, UploadView, CameraView, StatusView, LightView, DryingView,
+         AutoFeedView, PageView)
 
 
 def async_setup_octoprint(hass: HomeAssistant) -> None:
