@@ -57,8 +57,9 @@
   button.stop { color: var(--stop); border-color: color-mix(in srgb, var(--stop) 45%, var(--line)); }
   .side, .left, .stack { display: grid; gap: 16px; align-content: start; }
   button.light.on { background: #fff3c4; border-color: #e8cf6a; color: #5a4a00; }
-  .ace .head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-  .ace .meta { color: var(--muted); font-size: 13px; text-align: right; }
+  .ace .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+  .ace .head .label { white-space: nowrap; }
+  .ace .meta { color: var(--muted); font-size: 13px; margin-left: auto; }
   .slots { display: grid; gap: 6px; margin-top: 8px; }
   .slot { display: grid; grid-template-columns: 22px 18px 1fr auto; align-items: center; gap: 8px;
           padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; font-size: 14px; }
@@ -75,7 +76,7 @@
   .step { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 8px; }
   .step button { flex: none; padding: 4px 10px; border: 0; background: transparent; }
   .step span { min-width: 46px; text-align: center; font-weight: 600; }
-  .ctlrow button.small { flex: none; padding: 6px 12px; }
+  .ctlrow button.small { flex: none; padding: 6px 12px; margin-left: auto; }
   button.switch { flex: none; width: 38px; height: 22px; padding: 0; border: 0; border-radius: 11px;
                   background: var(--line); position: relative; }
   button.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
@@ -505,7 +506,6 @@
     v.dryText = el("span", "grow");
     v.dry = button("small", "Start drying");
     v.dryRow.appendChild(v.dryText);
-    v.dryRow.appendChild(v.dry);
     v.stepRow = el("div", "ctlrow");
     v.tempStep = stepper(function () { setTemp(v, v.temp - TEMP_STEP); },
                          function () { setTemp(v, v.temp + TEMP_STEP); });
@@ -513,6 +513,7 @@
                          function () { setHours(v, v.hours + 1); });
     v.stepRow.appendChild(v.tempStep.root);
     v.stepRow.appendChild(v.hourStep.root);
+    v.stepRow.appendChild(v.dry);
     var feedRow = el("div", "ctlrow");
     feedRow.appendChild(el("span", "grow", "Auto-feed"));
     v.feed = button("switch");
@@ -609,6 +610,9 @@
         ? "Drying · " + (left ? left + " left" : "running") : "Drying · not running";
       v.dry.textContent = active ? "Stop drying" : "Start drying";
       v.dry.className = active ? "small stop" : "small";
+      /* The setpoints apply only to a start. */
+      v.tempStep.root.hidden = active;
+      v.hourStep.root.hidden = active;
       var target = drying.target;
       if (!v.touched && number(target) && target >= TEMP_MIN && target <= TEMP_MAX
           && (target - TEMP_MIN) % TEMP_STEP === 0) {

@@ -122,16 +122,18 @@ done
 # The ACE card and the light.
 case_run ace-ready 12000 '{"inject": "early"}' ace=1 dashed=1 styled=3 lighton r401=0 \
     'text=28% humidity · 31° · not drying' text=LOADED 'text=Start drying' \
-    'text=55°' 'text=4 h' 'text=aria-pressed="true"' noposts only-known
+    'text=55°' 'text=4 h' 'text=aria-pressed="true"' 'text=<span class="step"><button' \
+    noposts only-known
 case_run ace-drying 12000 '{"inject": "early", "ace": "drying", "light": "off"}' ace=1 \
-    lightoff 'text=drying, 3 h 20 min left' 'text=Stop drying' 'text=50°' r401=0
+    lightoff 'text=drying, 3 h 20 min left' 'text=Stop drying' 'text=50°' r401=0 \
+    'text=<span class="step" hidden="">' 
 case_run ace-none 12000 '{"inject": "early", "ace": "none", "light": "none"}' ace=0 \
     lighthidden r401=0 nonotice
 case_run ace-badcolor 12000 '{"inject": "early", "ace": "badcolor"}' ace=1 dashed=4 styled=0 \
     only-known
 # The buttons, clicked: light off, temperature up, time down, start drying, auto-feed off.
 case_run ace-clicks 16000 '{"inject": "early", "click": ["#light",
-    "#aces .step:first-child button:last-child", "#aces .step:last-child button:first-child",
+    "#aces .step:first-child button:last-child", "#aces .step:nth-child(2) button:first-child",
     "#aces button.small", "#aces button.switch"]}' r401=0 keyless=0 lightoff \
     'posted=/light {"on": false}' \
     'posted=/ace/drying {"action": "start", "box": 0, "hours": 3, "temp": 60}' \
