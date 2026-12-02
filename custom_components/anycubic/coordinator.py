@@ -226,6 +226,9 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
         # The fault an error event was fired for. A pause is reported twice, pausing and
         # paused, with the same code; it is one fault.
         self._error_code: int | None = None
+        # The last fault the user did not cause. Kept after the job is over (the reason above
+        # is not), until the next job starts or the paused job resumes.
+        self.last_error: JobReason | None = None
         # The ids of the multi-material units attached right now, as the last report that
         # said so gave them. data.ace keeps every box ever seen, so it cannot say this.
         self.attached_box_ids: frozenset[int] = frozenset()
@@ -434,6 +437,7 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
         # event a phone notification hangs on.
         if not reason.by_user and reason.code != self._error_code:
             self._error_code = reason.code
+            self.last_error = reason
             self._fire(EVENT_ERROR, {"reason_code": reason.code, "reason": reason.reason})
         self.clearing.async_on_reason(reason)
         self.async_update_listeners()
@@ -474,10 +478,12 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
         reason = self.data.reason
         why = {"reason_code": reason.code, "reason": reason.reason} if reason else {}
         if status in JOB_PHASES and before not in JOB_PHASES:
+            self.last_error = None
             self._fire(EVENT_STARTED)
         if status in PAUSED_PHASES and before not in PAUSED_PHASES:
             self._fire(EVENT_PAUSED, why)
         elif before in PAUSED_PHASES and status in JOB_PHASES - PAUSED_PHASES:
+            self.last_error = None
             self._fire(EVENT_RESUMED)
         elif status in STOPPED_PHASES and before not in STOPPED_PHASES:
             self._fire(EVENT_STOPPED, why)
@@ -616,6 +622,14 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
             return
         topic, payload = build_command(self.hs.model_id, self.hs.device_id, command, **kwargs)
         await self._async_publish(command, topic, payload)
+
+    async def async_set_heater_target(self, command: str, value: int) -> None:
+        """Set the nozzle or bed target: a settings update in a job, a preheat when idle."""
+        if self.job_active:
+            await self.async_send_command(command, value=value)
+            return
+        field = "nozzle_temp" if command == "set_nozzle_temp" else "bed_temp"
+        await self.async_send_command("preheat", **{field: value})
 
     async def _async_publish(self, command: str, topic: str, payload: dict) -> None:
         """Publish a built command, with one redacted debug line saying what went out."""

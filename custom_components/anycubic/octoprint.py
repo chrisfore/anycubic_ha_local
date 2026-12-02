@@ -1,0 +1,573 @@
+"""An OctoPrint-compatible API, so a slicer can send a file to the printer through Home Assistant.
+
+In OrcaSlicer, PrusaSlicer or Cura (OctoPrint plugin), add a printer with host type "OctoPrint"
+(OrcaSlicer: "Octo/Klipper"), the host ``http://<home-assistant>:8123/api/anycubic/octoprint``
+and, as the API key, a Home Assistant long-lived access token. With more than one printer,
+put the printer's serial number or its name after it:
+``.../api/anycubic/octoprint/<serial>``.
+
+What it answers (the OctoPrint 1.x REST API, the part slicers and dashboards use):
+
+* ``GET  /api/version``, ``/api/server``, ``/api/connection``, ``/api/settings``,
+  ``/api/printerprofiles``: so the slicer's "Test" button passes
+* ``GET  /api/printer`` and ``/api/job``: state, temperatures, progress
+* ``GET  /api/files``: the last file sent from Home Assistant
+* ``POST /api/files/local``: multipart ``file`` and ``print``; the file goes through the same
+  guards as the ``print_file`` action, and is started if ``print`` is true
+* ``POST /api/printer/tool`` and ``/api/printer/bed``: set a target (with or without a print running)
+* ``POST /api/job``: ``start`` (print the last file again), ``cancel``, ``pause``
+
+Access is the same as for the actions: only an administrator's token may change anything.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import math
+import shutil
+import tempfile
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+
+from aiohttp import BodyPartReader, ClientPayloadError, web
+from aiohttp.http_exceptions import BadHttpMessage
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers.http import KEY_HASS, HomeAssistantView
+
+try:  # moved in newer Home Assistant releases
+    from homeassistant.components.http.auth_util import async_user_not_allowed_do_auth
+except ImportError:  # pragma: no cover
+    from homeassistant.components.http.auth import async_user_not_allowed_do_auth
+
+from .actions import MAX_FILE_BYTES, async_print_again, async_print_path
+from .anycubic_local.const import JOB_PHASES
+from .const import (
+    CAMERA_MODELS,
+    DOMAIN,
+    MODEL_NAMES,
+)
+from .coordinator import AnycubicCoordinator
+from .definitions import PRINTER_NUMBERS
+
+_LOGGER = logging.getLogger(__name__)
+
+URL_BASE = "/api/anycubic/octoprint"
+# What this API says it is: the OctoPrint release whose REST API it follows.
+API_VERSION = "0.1"
+SERVER_VERSION = "1.10.0"
+
+_CHUNK = 1024 * 1024
+_FIELD_CHUNK = 4096
+_MAX_FIELD_BYTES = 4096
+_MAX_PARTS = 16
+_ALLOWED_FIELDS = frozenset({"path", "print", "select"})
+_TRUE_VALUES = frozenset({"true", "1", "yes", "y", "on"})
+
+
+class _TooLarge(Exception):
+    pass
+
+
+def _text(status: int, message: str) -> web.Response:
+    """A plain-text answer: slicers show the body as it is in their error dialog."""
+    return web.Response(status=status, text=message)
+
+
+def _authorize(hass: HomeAssistant, request: web.Request, *, admin: bool = False):
+    """Accept a Home Assistant access token as the OctoPrint API key."""
+    token = request.headers.get("X-Api-Key", "").strip()
+    if not token:
+        auth = request.headers.get("Authorization", "")
+        if auth.lower().startswith("bearer "):
+            token = auth[7:].strip()
+    refresh_token = hass.auth.async_validate_access_token(token) if token else None
+    if refresh_token is None or not refresh_token.user.is_active:
+        # Raised, so that Home Assistant's ban middleware counts the failed login.
+        raise web.HTTPUnauthorized(
+            text="The API key must be a Home Assistant long-lived access token.")
+    user = refresh_token.user
+    if async_user_not_allowed_do_auth(hass, user, request) is not None:
+        raise web.HTTPUnauthorized(text="Access denied from this network location.")
+    if admin and not user.is_admin:
+        raise web.HTTPForbidden(text="Only an administrator may control the printer.")
+    return user
+
+
+def _slug(value: str | None) -> str:
+    return "".join(ch for ch in (value or "").lower() if ch.isalnum())
+
+
+def _printer(hass: HomeAssistant, selector: str | None) -> AnycubicCoordinator:
+    """The printer asked for: by serial number or name, or the only one set up."""
+    entries = [entry for entry in hass.config_entries.async_entries(DOMAIN)
+               if entry.disabled_by is None]
+    if selector:
+        wanted = _slug(selector)
+        entries = [entry for entry in entries
+                   if wanted in {_slug(entry.unique_id), _slug(entry.title)}]
+        if not entries:
+            raise web.HTTPNotFound(text=f"No printer called '{selector}'.")
+    elif len(entries) > 1:
+        raise web.HTTPConflict(
+            text="More than one printer is set up: add its serial number or name to the "
+                 f"host, as {URL_BASE}/<serial>.")
+    if not entries:
+        raise web.HTTPServiceUnavailable(text="No Anycubic printer is set up.")
+    entry = entries[0]
+    if entry.state is not ConfigEntryState.LOADED:
+        raise web.HTTPServiceUnavailable(text="The printer is not connected.")
+    return entry.runtime_data
+
+
+def _failure(err: HomeAssistantError) -> web.Response:
+    # A refusal (busy, bed not clear, wrong file) is the caller's to fix; the rest failed.
+    status = 409 if isinstance(err, ServiceValidationError) else 502
+    return _text(status, str(err) or "The printer did not accept the request.")
+
+
+# --- state -------------------------------------------------------------------------------
+
+
+def _temperature(actual, target) -> dict:
+    return {"actual": actual, "target": target, "offset": 0}
+
+
+def state_flags(coordinator: AnycubicCoordinator) -> tuple[str, dict]:
+    """OctoPrint's state text and flags, from what the printer reports."""
+    printer = coordinator.data.printer
+    status = printer.status
+    reachable = coordinator.reachable
+    pausing = status == "pausing"
+    cancelling = status == "stopping"
+    paused = printer.paused or status in ("paused", "pausing")
+    printing = (printer.printing or status in JOB_PHASES) and not paused
+    operational = reachable
+    ready = operational and not printing and not paused and not cancelling
+    error = coordinator.last_error
+    if reachable and error is not None and not (printing or paused or cancelling):
+        text = f"Error: {error.reason}"
+    elif not reachable:
+        text = "Offline"
+    elif cancelling:
+        text = "Cancelling"
+    elif pausing:
+        text = "Pausing"
+    elif paused:
+        text = "Paused"
+    elif printing:
+        text = "Printing"
+    else:
+        text = "Operational"
+    flags = {
+        "operational": operational,
+        "paused": paused,
+        "printing": printing,
+        "cancelling": cancelling,
+        "pausing": pausing,
+        "sdReady": False,
+        "error": text.startswith("Error"),
+        "ready": ready,
+        "closedOrError": not reachable,
+    }
+    return text, flags
+
+
+def printer_document(coordinator: AnycubicCoordinator) -> dict:
+    printer = coordinator.data.printer
+    text, flags = state_flags(coordinator)
+    temperature = {
+        "tool0": _temperature(printer.nozzle_temp, printer.nozzle_target),
+        "bed": _temperature(printer.bed_temp, printer.bed_target),
+    }
+    if printer.chamber_temp is not None:
+        temperature["chamber"] = _temperature(printer.chamber_temp, printer.chamber_target)
+    return {"temperature": temperature, "sd": {"ready": False},
+            "state": {"text": text, "flags": flags}}
+
+
+def job_document(coordinator: AnycubicCoordinator) -> dict:
+    printer = coordinator.data.printer
+    text, flags = state_flags(coordinator)
+    active = flags["printing"] or flags["paused"] or flags["cancelling"]
+    record = coordinator.last_file
+    name = printer.filename if active and printer.filename else (record.name if record else None)
+    document = {
+        "job": {
+            "file": {"name": name, "origin": "local", "display": name,
+                     "size": record.size if record and record.name == name else None,
+                     "date": None},
+            "estimatedPrintTime": (printer.print_time + printer.remain_time
+                                   if printer.print_time is not None
+                                   and printer.remain_time is not None else None),
+            "averagePrintTime": None,
+            "lastPrintTime": None,
+            "filament": None,
+        },
+        "progress": {
+            "completion": float(printer.progress) if active and printer.progress is not None
+            else None,
+            "filepos": None,
+            "printTime": printer.print_time if active else None,
+            "printTimeLeft": printer.remain_time if active else None,
+        },
+        "state": text,
+    }
+    if flags["error"]:
+        document["error"] = text.removeprefix("Error: ")
+    return document
+
+
+# --- views -------------------------------------------------------------------------------
+
+
+class _OctoView(HomeAssistantView):
+    """Base of the views. Each answers at the plain URL, with a doubled slash (as some
+    slicers join the host and the path) and with a printer named before ``/api``."""
+
+    requires_auth = False
+    path = ""
+
+    def __init__(self) -> None:
+        self.url = f"{URL_BASE}{self.path}"
+        self.extra_urls = [f"{URL_BASE}/{{printer}}{self.path}", f"{URL_BASE}/{self.path}"]
+        # Home Assistant wants one route name per view.
+        self.name = "api:anycubic:octoprint:" + (_slug(self.path) or "root")
+
+
+class VersionView(_OctoView):
+    path = "/api/version"
+
+    async def get(self, request: web.Request, printer: str | None = None) -> web.Response:
+        _authorize(request.app[KEY_HASS], request)
+        return self.json({"api": API_VERSION, "server": SERVER_VERSION,
+                          "text": f"OctoPrint (Anycubic Home Assistant {SERVER_VERSION})"})
+
+
+class ServerView(_OctoView):
+    path = "/api/server"
+
+    async def get(self, request: web.Request, printer: str | None = None) -> web.Response:
+        _authorize(request.app[KEY_HASS], request)
+        return self.json({"version": SERVER_VERSION, "safemode": None})
+
+
+class ConnectionView(_OctoView):
+    path = "/api/connection"
+
+    async def get(self, request: web.Request, printer: str | None = None) -> web.Response:
+        hass = request.app[KEY_HASS]
+        _authorize(hass, request)
+        coordinator = _printer(hass, printer)
+        text, _ = state_flags(coordinator)
+        model = MODEL_NAMES.get(coordinator.hs.model_id, "Anycubic printer")
+        return self.json({
+            "current": {"state": text, "port": "anycubic-lan", "baudrate": None,
+                        "printerProfile": "_default"},
+            "options": {"ports": ["anycubic-lan"], "baudrates": [], "printerProfiles": [
+                {"id": "_default", "name": model}],
+                "portPreference": "anycubic-lan", "baudratePreference": None,
+                "printerProfilePreference": "_default", "autoconnect": True}})
+
+
+def webcam_urls(coordinator: AnycubicCoordinator) -> tuple[str, str] | None:
+    """The camera's own stream and snapshot URLs on the printer, or None without a camera.
+
+    Straight to the printer at the configured host, not through Home Assistant, so whatever
+    reads them (printGuard, a dashboard) needs no token. The printer's stock camera serves
+    only while a capture is running, which the camera entity starts when it is watched.
+    Only the port and path come from what the printer reports,
+    as the camera entity does (a new-generation printer's path is a session token).
+    """
+    if coordinator.hs.model_id not in CAMERA_MODELS:
+        return None
+    host = coordinator.host
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    stream = f"http://{host}:18088/flv"
+    reported = coordinator.video_stream_url or coordinator.data.printer.camera_url
+    try:
+        parts = urlsplit(reported or "")
+        if parts.hostname and parts.scheme.lower() in ("http", "https"):
+            netloc = host if parts.port is None else f"{host}:{parts.port}"
+            stream = parts._replace(netloc=netloc).geturl()
+    except ValueError:
+        pass
+    return stream, ""
+
+
+class SettingsView(_OctoView):
+    path = "/api/settings"
+
+    async def get(self, request: web.Request, printer: str | None = None) -> web.Response:
+        hass = request.app[KEY_HASS]
+        _authorize(hass, request)
+        coordinator = _printer(hass, printer)
+        name = MODEL_NAMES.get(coordinator.hs.model_id, "Anycubic printer")
+        urls = webcam_urls(coordinator)
+        webcam = {"webcamEnabled": False}
+        if urls is not None:
+            webcam = {"webcamEnabled": True, "streamUrl": urls[0], "snapshotUrl": urls[1],
+                      "streamRatio": "16:9", "flipH": False, "flipV": False,
+                      "rotate90": False}
+        return self.json({"api": {"allowCrossOrigin": False}, "appearance": {"name": name},
+                          "feature": {"sdSupport": False}, "webcam": webcam})
+
+
+class ProfilesView(_OctoView):
+    path = "/api/printerprofiles"
+
+    async def get(self, request: web.Request, printer: str | None = None) -> web.Response:
+        hass = request.app[KEY_HASS]
+        _authorize(hass, request)
+        coordinator = _printer(hass, printer)
+        name = MODEL_NAMES.get(coordinator.hs.model_id, "Anycubic printer")
+        return self.json({"profiles": {"_default": {
+            "id": "_default", "name": name, "model": name, "color": "default",
+            "current": True, "default": True, "resource": None}}})
+
+
+class PrinterView(_OctoView):
+    path = "/api/printer"
+
+    async def get(self, request: web.Request, printer: str | None = None) -> web.Response:
+        hass = request.app[KEY_HASS]
+        _authorize(hass, request)
+        coordinator = _printer(hass, printer)
+        if not coordinator.reachable:
+            # OctoPrint's own answer for a printer that is not connected.
+            return _text(409, "Printer is not operational")
+        return self.json(printer_document(coordinator))
+
+
+class JobView(_OctoView):
+    path = "/api/job"
+
+    async def get(self, request: web.Request, printer: str | None = None) -> web.Response:
+        hass = request.app[KEY_HASS]
+        _authorize(hass, request)
+        return self.json(job_document(_printer(hass, printer)))
+
+    async def post(self, request: web.Request, printer: str | None = None) -> web.Response:
+        hass = request.app[KEY_HASS]
+        _authorize(hass, request, admin=True)
+        coordinator = _printer(hass, printer)
+        try:
+            body = await request.json()
+        except ValueError:
+            return _text(400, "Expected a JSON body.")
+        command = body.get("command") if isinstance(body, dict) else None
+        action = body.get("action") if isinstance(body, dict) else None
+        _, flags = state_flags(coordinator)
+        try:
+            if command == "start":
+                # OctoPrint starts the file that is selected; here, the last one sent.
+                await async_print_again(hass, coordinator)
+            elif command == "cancel":
+                if not (flags["printing"] or flags["paused"]):
+                    return _text(409, "Printer is not printing.")
+                await coordinator.async_send_command("stop")
+            elif command == "pause":
+                if action not in (None, "pause", "resume", "toggle"):
+                    return _text(400, f"Unknown action '{action}'.")
+                resume = action == "resume" or (action in (None, "toggle") and flags["paused"])
+                if resume and not flags["paused"]:
+                    return _text(409, "Printer is not paused.")
+                if not resume and not flags["printing"]:
+                    return _text(409, "Printer is not printing.")
+                await coordinator.async_send_command("resume" if resume else "pause")
+            else:
+                return _text(400, f"Unknown command '{command}'.")
+        except HomeAssistantError as err:
+            return _failure(err)
+        return web.Response(status=204)
+
+
+_LIMITS = {d.key: d.native_max_value for d in PRINTER_NUMBERS}
+
+
+def _target(value, maximum: float) -> int | None:
+    """A target temperature: a finite number from 0 to the most the printer allows."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return int(value) if 0 <= value <= maximum else None
+
+
+class HeaterView(_OctoView):
+    """POST /api/printer/tool and /api/printer/bed: set a target.
+
+    Works idle too: the coordinator sends a preheat when no job runs.
+    """
+
+    def __init__(self, heater: str) -> None:
+        self.heater = heater
+        self.path = f"/api/printer/{heater}"
+        super().__init__()
+        self.name += ":heater"
+
+    async def post(self, request: web.Request, printer: str | None = None) -> web.Response:
+        hass = request.app[KEY_HASS]
+        _authorize(hass, request, admin=True)
+        coordinator = _printer(hass, printer)
+        try:
+            body = await request.json()
+        except ValueError:
+            return _text(400, "Expected a JSON body.")
+        if not isinstance(body, dict) or body.get("command") != "target":
+            return _text(400, "Only the 'target' command is supported.")
+        if self.heater == "tool":
+            targets = body.get("targets")
+            value = targets.get("tool0") if isinstance(targets, dict) else None
+            command, attr, ceiling = "set_nozzle_temp", "nozzle_target", _LIMITS["nozzle_target"]
+        else:
+            value = body.get("target")
+            command, attr, ceiling = "set_bed_temp", "bed_target", _LIMITS["bed_target"]
+        target = _target(value, ceiling)
+        if target is None:
+            return _text(400, f"The target must be a number from 0 to {int(ceiling)}.")
+        if not coordinator.reachable:
+            return _text(409, "Printer is not operational")
+        try:
+            await coordinator.async_set_heater_target(command, target)
+        except HomeAssistantError as err:
+            return _failure(err)
+        setattr(coordinator.data.printer, attr, target)
+        coordinator.async_notify_write()
+        return web.Response(status=204)
+
+
+class FilesView(_OctoView):
+    path = "/api/files"
+
+    async def get(self, request: web.Request, printer: str | None = None) -> web.Response:
+        hass = request.app[KEY_HASS]
+        _authorize(hass, request)
+        record = _printer(hass, printer).last_file
+        files = [] if record is None else [{
+            "name": record.name, "display": record.name, "path": record.name,
+            "origin": "local", "type": "machinecode", "typePath": ["machinecode", "gcode"],
+            "size": record.size}]
+        return self.json({"files": files, "free": None})
+
+
+class UploadView(_OctoView):
+    """POST /api/files/{location}: receive a sliced file and send it to the printer."""
+
+    path = "/api/files/{location}"
+
+    async def post(self, request: web.Request, location: str,
+                   printer: str | None = None) -> web.Response:
+        hass = request.app[KEY_HASS]
+        _authorize(hass, request, admin=True)
+        if location not in ("local", "sdcard"):
+            return _text(404, f"Unknown location '{location}'.")
+        coordinator = _printer(hass, printer)
+        if not request.content_type.startswith("multipart/"):
+            return _text(415, "Expected multipart/form-data upload.")
+        if (request.content_length is not None
+                and request.content_length > MAX_FILE_BYTES + 1024 * 1024):
+            return _text(413, "The file is too large.")
+
+        directory = Path(await hass.async_add_executor_job(tempfile.mkdtemp, "anycubic-octo-"))
+        try:
+            try:
+                fields, path = await _receive(hass, request, directory)
+            except _TooLarge:
+                return _text(413, "The file is too large.")
+            except ValueError as err:
+                return _text(400, str(err))
+            except (BadHttpMessage, ClientPayloadError) as err:
+                return _text(400, f"Malformed upload request: {err}")
+            if path is None:
+                return _text(400, "No file in the upload.")
+            start = fields.get("print", "").strip().lower() in _TRUE_VALUES
+            started = start
+            try:
+                await async_print_path(hass, coordinator, path, start=start)
+            except HomeAssistantError as err:
+                if getattr(err, "translation_key", None) != "start_unconfirmed":
+                    _LOGGER.debug("an OctoPrint upload was refused: %s", type(err).__name__)
+                    return _failure(err)
+                # The file is on the printer; a large 3MF can take longer to unpack than we
+                # wait. Not an error: say so in effectivePrint, as OctoPrint does.
+                started = False
+        finally:
+            await asyncio.shield(hass.async_add_executor_job(_remove, directory))
+
+        resource = f"{str(request.url).rstrip('/')}/{quote(path.name, safe='')}"
+        return self.json(
+            {"done": True, "effectivePrint": started, "files": {location: {
+                "name": path.name, "path": path.name, "display": path.name,
+                "origin": location, "refs": {"resource": resource}}},
+             "anycubic": {"print": start, "confirmed": started}},
+            status_code=201, headers={"Location": resource})
+
+
+VIEWS = (VersionView, ServerView, ConnectionView, SettingsView, ProfilesView, PrinterView,
+         JobView, FilesView, UploadView)
+
+
+def async_setup_octoprint(hass: HomeAssistant) -> None:
+    """Register the OctoPrint-compatible views, once for all printers."""
+    for view in VIEWS:
+        hass.http.register_view(view())
+    for heater in ("tool", "bed"):
+        hass.http.register_view(HeaterView(heater))
+
+
+# --- upload ------------------------------------------------------------------------------
+
+
+def _remove(directory: Path) -> None:
+    with contextlib.suppress(OSError):
+        shutil.rmtree(directory)
+
+
+def _safe_name(raw: str) -> str:
+    """The file's own name: no directories, no control characters, never hidden or empty."""
+    name = Path(raw.replace("\\", "/")).name.strip()
+    name = "".join(ch for ch in name if ch.isprintable())
+    if not name or name.startswith("."):
+        raise ValueError("The file's name is not usable.")
+    return name
+
+
+async def _receive(hass: HomeAssistant, request: web.Request,
+                   directory: Path) -> tuple[dict[str, str], Path | None]:
+    """Stream the multipart body: small fields into a dict, the file to disk."""
+    reader = await request.multipart()
+    fields: dict[str, str] = {}
+    saved: Path | None = None
+    parts = 0
+    while (part := await reader.next()) is not None:
+        parts += 1
+        if parts > _MAX_PARTS:
+            raise ValueError("Too many fields in the upload.")
+        if not isinstance(part, BodyPartReader):
+            continue
+        if part.name == "file":
+            if saved is not None:
+                raise ValueError("More than one file in one upload is not supported.")
+            saved = directory / _safe_name(part.filename or "upload.gcode")
+            handle = await hass.async_add_executor_job(saved.open, "wb")
+            size = 0
+            try:
+                while chunk := await part.read_chunk(_CHUNK):
+                    size += len(chunk)
+                    if size > MAX_FILE_BYTES:
+                        raise _TooLarge
+                    await hass.async_add_executor_job(handle.write, chunk)
+            finally:
+                await asyncio.shield(hass.async_add_executor_job(handle.close))
+        elif part.name in _ALLOWED_FIELDS:
+            buffer = bytearray()
+            while chunk := await part.read_chunk(_FIELD_CHUNK):
+                buffer.extend(chunk)
+                if len(buffer) > _MAX_FIELD_BYTES:
+                    raise ValueError(f"The field '{part.name}' is too large.")
+            fields[part.name] = buffer.decode("utf-8", "replace")
+        else:
+            await part.release()
+    return fields, saved
