@@ -18,6 +18,11 @@ Config keys:
           (slot colors the page must not use)
   light   the chamber light: on (default), off, none (a printer without one)
   post401 the light, drying and auto-feed routes answer 401
+  post403 they answer 403 with the API's text for a user who is not an administrator
+  post_delay_ms  the page gets each POST answer this many milliseconds late. Held in the
+          page (a fetch wrapper on the page's timers), not by the server: headless
+          Chromium's virtual time stands still while a request is open, so a server-side
+          delay would also hold back the clicks meant to land during it.
   click   CSS selectors the page clicks, one every 700 ms from click_ms (default 6000)
           after load, as a user would. Each POST body is logged to <request log>.posts
           as "path json"; the light, drying and auto-feed routes change what status reports.
@@ -83,6 +88,12 @@ async def page(request: web.Request) -> web.Response:
     elif inject == "stale_flow":
         head = tag(orca("old-key") + RELOAD) if first else tag(orca(GOOD))
     html = PAGE.replace("__NONCE__", NONCE).replace("<head>", "<head>" + head, 1)
+    if CFG.get("post_delay_ms"):
+        tail += tag("(function () { var inner = window.fetch; window.fetch = function (input,"
+                    " init) { var answer = inner(input, init); if (!(init && init.method ==="
+                    " 'POST')) { return answer; } return answer.then(function (resp) { return"
+                    " new Promise(function (done) { window.setTimeout(function () {"
+                    f" done(resp); }}, {int(CFG['post_delay_ms'])}); }}); }}); }}; }}());")
     if CFG.get("click"):
         tail += tag("window.addEventListener('load', function () { var list = "
                     + json.dumps(CFG["click"]) + "; var i = 0; window.setTimeout(function next() {"
@@ -160,7 +171,8 @@ def _status() -> dict:
     doc["ace"] = [{
         "id": 0, "name": "ACE 2", "humidity": 28 if not drying else 19, "temp": 31 if not drying
         else 54, "drying": {"active": drying, "target": 50 if drying else 0,
-                            "remaining_minutes": 200 if drying else 0},
+                            "remaining_minutes": 200 if drying else 0,
+                            "set_temp": 60, "set_hours": 6},
         "auto_feed": STATE["auto_feed"], "loaded_slot": 0, "slots": _slots(colors)}]
     return doc
 
@@ -181,6 +193,8 @@ async def button(request: web.Request) -> web.Response:
     body = await request.json()
     with POSTS.open("a") as out:
         out.write(f"{request.path} {json.dumps(body, sort_keys=True)}\n")
+    if CFG.get("post403"):
+        return web.Response(status=403, text="Only an administrator can control the printer.")
     # The printer's own path starts with /api/anycubic too: the last one is the route.
     route = request.path.rsplit("/api/anycubic/", 1)[1]
     if route == "light":

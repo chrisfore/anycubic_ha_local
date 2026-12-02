@@ -371,11 +371,16 @@ def printer_document(coordinator: AnycubicCoordinator) -> dict:
             "state": {"text": text, "flags": flags}}
 
 
+# Above any count a printer really reports (minutes, layers, percent, degrees, a slot).
+_COUNT_MAX = 1_000_000
+
+
 def _count(value) -> int | float | None:
     """A number the printer reports (minutes, layers): None for anything but a finite
-    number from 0 up (a misbehaving printer)."""
+    number from 0 to _COUNT_MAX (a misbehaving printer; a huge int would also fail the
+    JSON encoder)."""
     if (isinstance(value, bool) or not isinstance(value, (int, float))
-            or not math.isfinite(value) or value < 0):
+            or not math.isfinite(value) or not 0 <= value <= _COUNT_MAX):
         return None
     return value
 
@@ -824,7 +829,7 @@ def _has_light(coordinator: AnycubicCoordinator) -> bool:
     return coordinator.hs.model_id in ENCLOSED_MODELS
 
 
-def _box_document(box) -> dict:
+def _box_document(coordinator: AnycubicCoordinator, box) -> dict:
     dryer = box_has_dryer(box.id)
     return {
         "id": box.id,
@@ -836,6 +841,10 @@ def _box_document(box) -> dict:
             "active": box.drying_active if isinstance(box.drying_active, bool) else None,
             "target": _count(box.drying_target),
             "remaining_minutes": _count(box.drying_remaining),
+            # The setpoints the drying entities show and the switch uses: the page's
+            # steppers start here.
+            "set_temp": coordinator.drying_temp(box.id),
+            "set_hours": coordinator.drying_hours(box.id),
         } if dryer else None,
         "auto_feed": _flag(box.auto_feed),
         "loaded_slot": _count(box.loaded_slot),
@@ -854,7 +863,7 @@ def status_document(coordinator: AnycubicCoordinator) -> dict:
     light = _has_light(coordinator)
     on = coordinator.data.light.on if light else None
     return {"light": {"available": light, "on": on if isinstance(on, bool) else None},
-            "ace": [_box_document(box) for box in _attached(coordinator)]}
+            "ace": [_box_document(coordinator, box) for box in _attached(coordinator)]}
 
 
 def _whole(value, low: int, high: int, step: int = 1) -> int | None:
@@ -912,6 +921,7 @@ class _ButtonView(_OctoView):
 
 _NO_BOX = "No ACE with that id is attached."
 _SILENT = "Printer is not operational"
+_NOT_SENT = "The printer did not receive the command. Try again."
 
 
 class LightView(_ButtonView):
@@ -927,7 +937,8 @@ class LightView(_ButtonView):
             return _text(400, "Expected {\"on\": true} or {\"on\": false}.")
         if not coordinator.reachable:
             return _text(409, _SILENT)
-        await coordinator.async_send_command("light", on=on)
+        if not await coordinator.async_send_command("light", on=on):
+            return _text(502, _NOT_SENT)
         # As the entity: shown at once; the printer's own light report replaces it.
         coordinator.data.light = LightState(on=on)
         coordinator.async_notify_write()
@@ -959,13 +970,16 @@ class DryingView(_ButtonView):
         if not coordinator.reachable:
             return _text(409, _SILENT)
         if action == "start":
+            sent = await coordinator.async_send_command(
+                "drying_start", target_temp=temp, duration=hours * 60, box_id=box.id)
+        else:
+            sent = await coordinator.async_send_command("drying_stop", box_id=box.id)
+        if not sent:
+            return _text(502, _NOT_SENT)
+        if action == "start":
             # Kept as the setpoints the drying entities show and the switch uses.
             coordinator.set_drying_temp(box.id, temp)
             coordinator.set_drying_hours(box.id, hours)
-            await coordinator.async_send_command(
-                "drying_start", target_temp=temp, duration=hours * 60, box_id=box.id)
-        else:
-            await coordinator.async_send_command("drying_stop", box_id=box.id)
         # As the switch: shown at once, then polls reconcile.
         box.drying_active = action == "start"
         coordinator.async_notify_write()
@@ -986,7 +1000,8 @@ class AutoFeedView(_ButtonView):
             return _text(400, "Expected {\"box\": id, \"on\": true or false}.")
         if not coordinator.reachable:
             return _text(409, _SILENT)
-        await coordinator.async_send_command("auto_feed", on=on, box_id=box.id)
+        if not await coordinator.async_send_command("auto_feed", on=on, box_id=box.id):
+            return _text(502, _NOT_SENT)
         box.auto_feed = 1 if on else 0
         coordinator.async_notify_write()
         return web.Response(status=204)

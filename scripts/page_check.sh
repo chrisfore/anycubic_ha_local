@@ -29,7 +29,8 @@ bad=0
 # unavailable) only-known (nothing asked outside the page, its API and the camera proxy)
 # ace=N (ACE cards shown) dashed=N (slots with the empty dot) styled=N (slot dots given a
 # color) lighton lightoff lighthidden (the light button) text=<s> (on the page)
-# posted=<s> (in the POST bodies the stub logged) noposts
+# posted=<s> (in the POST bodies the stub logged) noposts posts=N msg=<s> (the message
+# bar's text)
 case_run() {
     local name=$1 budget=$2 cfg=$3
     shift 3
@@ -90,6 +91,8 @@ case_run() {
             text=*) grep -qF -- "${check#text=}" "$dom.shown" || ok=0 ;;
             posted=*) grep -qF -- "${check#posted=}" "$req.posts" || ok=0 ;;
             noposts) [ "$posts" -eq 0 ] || ok=0 ;;
+            posts=*) [ "$posts" -eq "${check#posts=}" ] || ok=0 ;;
+            msg=*) [ "$message" = "${check#msg=}" ] || ok=0 ;;
             *) echo "unknown check $check" >> "$log"; ok=0 ;;
         esac
     done
@@ -122,10 +125,10 @@ done
 # The ACE card and the light.
 case_run ace-ready 12000 '{"inject": "early"}' ace=1 dashed=1 styled=3 lighton r401=0 \
     'text=28% humidity · 31° · not drying' text=LOADED 'text=Start drying' \
-    'text=55°' 'text=4 h' 'text=aria-pressed="true"' 'text=<span class="step"><button' \
+    'text=60°' 'text=6 h' 'text=aria-pressed="true"' 'text=<span class="step"><button' \
     noposts only-known
 case_run ace-drying 12000 '{"inject": "early", "ace": "drying", "light": "off"}' ace=1 \
-    lightoff 'text=drying, 3 h 20 min left' 'text=Stop drying' 'text=50°' r401=0 \
+    lightoff 'text=drying, 3 h 20 min left' 'text=Stop drying' 'text=60°' r401=0 \
     'text=<span class="step" hidden="">' 
 case_run ace-none 12000 '{"inject": "early", "ace": "none", "light": "none"}' ace=0 \
     lighthidden r401=0 nonotice
@@ -136,11 +139,17 @@ case_run ace-clicks 16000 '{"inject": "early", "click": ["#light",
     "#aces .step:first-child button:last-child", "#aces .step:nth-child(2) button:first-child",
     "#aces button.small", "#aces button.switch"]}' r401=0 keyless=0 lightoff \
     'posted=/light {"on": false}' \
-    'posted=/ace/drying {"action": "start", "box": 0, "hours": 3, "temp": 60}' \
+    'posted=/ace/drying {"action": "start", "box": 0, "hours": 5, "temp": 65}' \
     'posted=/ace/auto_feed {"box": 0, "on": false}' 'text=Stop drying' \
     'text=aria-pressed="false"' only-known
 case_run ace-stop-drying 12000 '{"inject": "early", "ace": "drying", "click": ["#aces button.small"]}' \
     'posted=/ace/drying {"action": "stop", "box": 0}' 'text=Start drying' r401=0
+# A refused button: its reason stays on screen (clicked at 6 s, read at 9 s).
+case_run button-403 9000 '{"inject": "early", "post403": true, "click": ["#light"]}' \
+    'msg=Only an administrator can control the printer.' posts=1 r401=0
+# One request at a time: the first answer is held 3 s while four more clicks come.
+case_run one-at-a-time 12000 '{"inject": "early", "post_delay_ms": 3000, "click": ["#light",
+    "#light", "#aces button.switch", "#aces button.small", "#pause"]}' posts=1 r401=0
 # A button refused with 401: the notice, and nothing more.
 case_run button-401 16000 '{"inject": "early", "post401": true, "click": ["#light"]}' \
     r401=1 notice ace=0 lighthidden camoff

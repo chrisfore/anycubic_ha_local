@@ -160,7 +160,8 @@
   var CAMERA_OFF = "Camera unavailable";
   var DASH = "–";
   /* The drying entities' ranges. */
-  var TEMP_MIN = 35, TEMP_MAX = 65, TEMP_STEP = 5, TEMP_DEFAULT = 55;
+  /* Until the status says where the setpoints are: the integration's defaults. */
+  var TEMP_MIN = 35, TEMP_MAX = 65, TEMP_STEP = 5, TEMP_DEFAULT = 45;
   var HOURS_MIN = 1, HOURS_MAX = 12, HOURS_DEFAULT = 4;
 
   function $(id) { return document.getElementById(id); }
@@ -173,6 +174,9 @@
   var cameraShown = false;
   var stopped = false;
   var timers = [];
+  /* A button's refusal stays on screen until the next press, or this long. */
+  var ACTION_MESSAGE_MS = 8000;
+  var actionAt = 0;
   var lightOn = null;
   var aces = {};
 
@@ -202,7 +206,7 @@
   /* What a refusal says, as the page shows it: only our own short plain-text answers. */
   function refusal(resp) {
     var plain = (resp.headers.get("Content-Type") || "").indexOf("text/plain") === 0;
-    var ours = [400, 403, 404, 409].indexOf(resp.status) >= 0;
+    var ours = [400, 403, 404, 409, 502].indexOf(resp.status) >= 0;
     if (!plain || !ours) { return Promise.resolve(FAILED); }
     return resp.text().then(function (body) {
       body = body.trim();
@@ -321,6 +325,7 @@
   }
 
   function trouble(value) {
+    actionAt = 0;
     state = null;
     pill("Error", "error");
     message(value);
@@ -364,7 +369,10 @@
         });
       }).then(function () {
         if (stopped) { return; }
-        message("");
+        if (!actionAt || Date.now() - actionAt >= ACTION_MESSAGE_MS) {
+          message("");
+          actionAt = 0;
+        }
         buttons();
         if (!cameraAsked) { camera(); }
       });
@@ -415,17 +423,24 @@
     if (!stopped && Date.now() - cameraAsked > 10000) { camera(); }
   });
 
+  function answered(value) {
+    message(value);
+    actionAt = Date.now();
+  }
+
   /* Every button goes through here: one request at a time, all buttons disabled meanwhile. */
   function post(rel, body) {
     if (inFlight || stopped) { return; }
     inFlight = true;
+    message("");
+    actionAt = 0;
     buttons();
     call(rel, { method: "POST", body: body }).then(function (resp) {
       if (resp.status === 401) { stop(); return null; }
-      if (resp.ok) { message(""); return null; }
-      return refusal(resp).then(message);
+      if (resp.ok) { return null; }
+      return refusal(resp).then(answered);
     }).catch(function () {
-      if (!stopped) { message(UNREACHABLE); }
+      if (!stopped) { answered(UNREACHABLE); }
     }).then(function () {
       inFlight = false;
       $("confirm").hidden = true;
@@ -613,10 +628,19 @@
       /* The setpoints apply only to a start. */
       v.tempStep.root.hidden = active;
       v.hourStep.root.hidden = active;
-      var target = drying.target;
-      if (!v.touched && number(target) && target >= TEMP_MIN && target <= TEMP_MAX
-          && (target - TEMP_MIN) % TEMP_STEP === 0) {
-        v.temp = target;
+      /* Untouched, the steppers follow the stored setpoints, so a Start nobody adjusted
+         sends what the drying entities show. */
+      if (!v.touched) {
+        var setTemp = drying.set_temp;
+        var setHours = drying.set_hours;
+        if (number(setTemp) && setTemp >= TEMP_MIN && setTemp <= TEMP_MAX
+            && (setTemp - TEMP_MIN) % TEMP_STEP === 0) {
+          v.temp = setTemp;
+        }
+        if (number(setHours) && setHours >= HOURS_MIN && setHours <= HOURS_MAX
+            && setHours % 1 === 0) {
+          v.hours = setHours;
+        }
       }
     }
     v.feed.setAttribute("aria-pressed", doc.auto_feed === true ? "true" : "false");

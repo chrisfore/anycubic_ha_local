@@ -15,7 +15,13 @@ from test_print_actions import (  # noqa: F401  (env and quick_start are fixture
 )
 
 from custom_components.anycubic import octoprint as octo
+from custom_components.anycubic.anycubic_local.handshake import HandshakeResult
 from custom_components.anycubic.const import DOMAIN
+
+# A Kobra X: its changer is built into the toolhead (box -1) and has no dryer.
+HS_KX = HandshakeResult("192.168.1.53", 9883, "u", "p", "DEVICE-ID-0004", "20030", "SER-KX",
+                        model_name="Anycubic Kobra X")
+NOT_SENT = "The printer did not receive the command. Try again."
 
 STATUS = "/api/anycubic/status"
 LIGHT = "/api/anycubic/light"
@@ -78,7 +84,8 @@ async def test_the_status_document(api):
         "light": {"available": True, "on": False},
         "ace": [{
             "id": 0, "name": "ACE 2", "humidity": 28, "temp": 31,
-            "drying": {"active": False, "target": 0, "remaining_minutes": 0},
+            "drying": {"active": False, "target": 0, "remaining_minutes": 0,
+                       "set_temp": 45, "set_hours": 4},
             "auto_feed": True, "loaded_slot": 0,
             "slots": [
                 {"index": 0, "material": "PLA", "color": "#F2F2F2", "remaining": 72,
@@ -97,7 +104,8 @@ async def test_the_status_follows_drying_and_the_light(api):
     assert doc["light"] == {"available": True, "on": True}
     box = doc["ace"][0]
     assert box["name"] == "ACE Pro"
-    assert box["drying"] == {"active": True, "target": 55, "remaining_minutes": 200}
+    assert box["drying"] == {"active": True, "target": 55, "remaining_minutes": 200,
+                             "set_temp": 45, "set_hours": 4}
     assert box["auto_feed"] is False
 
 
@@ -336,6 +344,7 @@ BAD_DRYING = [
     ({"box": 0, "action": "start", "temp": 55, "hours": 13}, "time"),
     ({"box": 0, "action": "start", "temp": 55, "hours": 2.5}, "time"),
     ({"box": 0, "action": "start", "temp": 55, "hours": None}, "time"),
+    ({"box": 0, "action": "start", "temp": 55, "hours": True}, "time"),
     ({"box": 0, "action": "start", "temp": 55}, "time"),
     ({"box": 0, "action": "dry", "temp": 55, "hours": 4}, "action"),
     ({"box": 0}, "action"),
@@ -435,5 +444,118 @@ def test_the_page_text_for_the_ace_and_the_light():
     assert "n't" not in page.replace("Orca", "")
     # The stepper ranges match the drying entities'.
     for text in ("TEMP_MIN = 35", "TEMP_MAX = 65", "TEMP_STEP = 5", "HOURS_MIN = 1",
-                 "HOURS_MAX = 12", "TEMP_DEFAULT = 55", "HOURS_DEFAULT = 4"):
+                 "HOURS_MAX = 12", "TEMP_DEFAULT = 45", "HOURS_DEFAULT = 4"):
         assert text in page, text
+
+
+# --- fix round (security review) ------------------------------------------------------
+
+
+async def test_the_status_carries_the_stored_drying_setpoints(hass, api):
+    """The page's steppers start where the drying number entities are, so a Start that
+    nobody adjusted leaves the saved setpoints as they are."""
+    _report(api, _box(0), _box(1))
+    temp = _entity(hass, "number", "SER-1_ace0_drying_temp")
+    hours = _entity(hass, "number", "SER-1_ace0_drying_duration")
+    await hass.services.async_call("number", "set_value", {"entity_id": temp, "value": 60},
+                                   blocking=True)
+    await hass.services.async_call("number", "set_value", {"entity_id": hours, "value": 7},
+                                   blocking=True)
+    boxes = (await _status(api))["ace"]
+    assert (boxes[0]["drying"]["set_temp"], boxes[0]["drying"]["set_hours"]) == (60, 7)
+    assert (boxes[1]["drying"]["set_temp"], boxes[1]["drying"]["set_hours"]) == (45, 4)
+
+
+@pytest.mark.parametrize(("path", "body"), POSTS)
+async def test_a_command_that_was_not_sent_is_502_and_changes_nothing(api, path, body):
+    _report(api, _box(drying_status={"status": 0}))
+    api.coord._apply("light", {"lights": [{"type": 2, "status": 0, "brightness": 0}]})
+    api.coord.async_send_command = AsyncMock(return_value=False)
+    before = await _status(api)
+    setpoints = (api.coord.drying_temp(0), api.coord.drying_hours(0))
+    if body.get("action") == "stop":
+        api.coord.data.ace[0].drying_active = True
+        before = await _status(api)
+    resp = await api.client.post(f"{BASE}{path}", json=body, headers=api.key)
+    assert resp.status == 502 and await resp.text() == NOT_SENT
+    api.coord.async_send_command.assert_awaited_once()
+    assert await _status(api) == before
+    assert (api.coord.drying_temp(0), api.coord.drying_hours(0)) == setpoints
+
+
+async def test_a_command_with_no_transport_is_502(api):
+    _report(api, _box())
+    api.coord._transport = None
+    resp = await api.client.post(f"{BASE}{LIGHT}", json={"on": True}, headers=api.key)
+    assert resp.status == 502 and await resp.text() == NOT_SENT
+    assert api.coord.data.light.on is False
+
+
+async def test_huge_numbers_from_the_printer_are_null(api):
+    _report(api, _box())
+    box = api.coord.data.ace[0]
+    for big in (2**70, 10**6 + 1, 2**64):
+        box.humidity = box.temp = box.drying_target = box.drying_remaining = big
+        box.loaded_slot = big
+        box.slots[0].remaining = big
+        box.slots[0].index = big
+        doc = (await _status(api))["ace"][0]
+        assert doc["humidity"] is None and doc["temp"] is None, big
+        assert doc["drying"]["target"] is None and doc["drying"]["remaining_minutes"] is None
+        assert doc["loaded_slot"] is None
+        assert None in [slot["index"] for slot in doc["slots"]]
+    api.coord._apply("info", {"state": "busy", "project": {
+        "state": "printing", "filename": "benchy.gcode", "progress": 40,
+        "remain_time": 2**70, "print_time": 2**70, "curr_layer": 2**70,
+        "total_layers": 2**70}})
+    resp = await api.client.get(f"{BASE}/api/job", headers=api.key)
+    assert resp.status == 200
+    own = (await resp.json())["anycubic"]
+    assert own["layer"] is None and own["left_minutes"] is None
+
+
+async def test_drying_on_a_unit_with_no_dryer_is_refused(hass, api):
+    await _setup(hass, hs=HS_KX, options={"slicer_api": True})
+    coord = next(entry.runtime_data for entry in hass.config_entries.async_entries(DOMAIN)
+                 if entry.unique_id == "SER-KX")
+    coord._apply("info", {"state": "free", "project": None})
+    coord._apply("multiColorBox", {"multi_color_box": [_box(-1)]})
+    coord.async_send_command = AsyncMock(return_value=True)
+    doc = await _status(api, prefix="/SER-KX")
+    assert doc["ace"][0]["drying"] is None and doc["ace"][0]["humidity"] is None
+    for body in ({"box": -1, "action": "start", "temp": 50, "hours": 2},
+                 {"box": -1, "action": "stop"}):
+        resp = await api.client.post(f"{BASE}/SER-KX{DRYING}", json=body, headers=api.key)
+        assert resp.status == 400 and await resp.text() == "This unit has no dryer."
+    coord.async_send_command.assert_not_awaited()
+    resp = await api.client.post(f"{BASE}/SER-KX{FEED}", json={"box": -1, "on": False},
+                                 headers=api.key)
+    assert resp.status == 204
+    coord.async_send_command.assert_awaited_once_with("auto_feed", on=False, box_id=-1)
+
+
+async def test_drying_changes_only_the_named_box(api):
+    _report(api, _box(0), _box(1))
+    api.coord.async_send_command = AsyncMock(return_value=True)
+    resp = await api.client.post(f"{BASE}{DRYING}", headers=api.key,
+                                 json={"box": 1, "action": "start", "temp": 50, "hours": 2})
+    assert resp.status == 204
+    boxes = {box.id: box for box in api.coord.data.ace}
+    assert boxes[1].drying_active is True and boxes[0].drying_active is False
+    assert (api.coord.drying_temp(0), api.coord.drying_hours(0)) == (45, 4)
+    assert (api.coord.drying_temp(1), api.coord.drying_hours(1)) == (50, 2)
+
+
+def test_the_page_sends_one_request_at_a_time():
+    page = octo.DEVICE_PAGE
+    begin = page.index("  function post(rel, body) {")
+    body = page[begin:page.index("\n  }\n", begin)]
+    assert "if (inFlight || stopped) { return; }" in body
+    assert "inFlight = true;" in body and "inFlight = false;" in body
+
+
+def test_the_page_keeps_a_refusal_on_screen():
+    page = octo.DEVICE_PAGE
+    assert "ACTION_MESSAGE_MS = 8000" in page
+    # A poll clears only a message that is not a button's answer, or one that is old.
+    assert "Date.now() - actionAt >= ACTION_MESSAGE_MS" in page
