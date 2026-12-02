@@ -8,6 +8,8 @@ the printer's own camera, and nothing in camera.py tries this one.
 
 This camera sends the printer nothing. No capture command is published for it, so reading
 it never switches the chamber light, and none of the capture re-kick in camera.py applies.
+
+Everyone watching the live view shares one stream from the printer (rinkhals_feed.py).
 """
 from __future__ import annotations
 
@@ -18,15 +20,13 @@ from typing import TYPE_CHECKING
 import aiohttp
 from homeassistant.components.camera import Camera
 from homeassistant.core import callback
-from homeassistant.helpers.aiohttp_client import (
-    async_aiohttp_proxy_stream,
-    async_get_clientsession,
-)
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_call_later
 
 from .const import DOMAIN, MANUFACTURER, MODEL_NAMES
 from .coordinator import AnycubicCoordinator
+from .rinkhals_feed import SharedFeed, stream_boundary
 
 if TYPE_CHECKING:
     from aiohttp import web
@@ -98,6 +98,8 @@ class AnycubicRinkhalsCamera(Camera):
         self._retry_timer = None
         # Has this outage been logged at the normal level yet (cleared by a good answer).
         self._outage_logged = False
+        # The one stream from the printer that every live view is sent frames from.
+        self._feed = SharedFeed(coordinator.hass, self._async_open_stream, SNAPSHOT_MAX_BYTES)
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -158,7 +160,13 @@ class AnycubicRinkhalsCamera(Camera):
 
     async def async_camera_image(
             self, width: int | None = None, height: int | None = None) -> bytes | None:
-        """The feed's snapshot, or None if it cannot be had. Never another source's."""
+        """The feed's snapshot, or None if it cannot be had. Never another source's.
+
+        While the live view is being watched, its newest frame, if fresh, is the snapshot,
+        and the printer is not asked for another.
+        """
+        if (frame := self._feed.fresh_frame()) is not None:
+            return frame
         try:
             async with asyncio.timeout(SNAPSHOT_TIMEOUT):
                 response = await self._async_get(_SNAPSHOT_PATH)
@@ -197,11 +205,18 @@ class AnycubicRinkhalsCamera(Camera):
 
     async def handle_async_mjpeg_stream(
             self, request: web.Request) -> web.StreamResponse | None:
-        """Pass the feed's multipart stream through to the browser.
+        """Send this viewer the frames of the one stream shared by every viewer.
 
-        The printer's bytes are relayed as they come, under the content type it gave
-        (that is where the part boundary is). None — which Home Assistant answers as a
-        bad gateway — if the feed does not answer or what answers is not such a stream.
+        None — which Home Assistant answers as a bad gateway — if the feed does not
+        answer or what answers is not such a stream.
+        """
+        return await self._feed.async_serve(request)
+
+    async def _async_open_stream(self) -> tuple[aiohttp.ClientResponse, str] | None:
+        """Open the printer's multipart stream: the response and its part boundary.
+
+        None if it cannot be had; either way what happened is recorded as the feed's
+        answer, as it is for a snapshot.
         """
         try:
             async with asyncio.timeout(CONNECT_TIMEOUT):
@@ -212,21 +227,22 @@ class AnycubicRinkhalsCamera(Camera):
         except aiohttp.ClientError as err:
             self._async_feed_answered(type(err).__name__)
             return None
-        try:
-            if response.status != 200:
-                self._async_feed_answered(f"status {response.status}")
-                return None
-            if _mime(response) != "multipart/x-mixed-replace":
-                self._async_feed_answered("not a multipart stream")
-                return None
-            self._async_feed_answered(None)
-            return await async_aiohttp_proxy_stream(
-                self.hass, request, response.content, response.headers.get("Content-Type"))
-        finally:
+        problem = None
+        if response.status != 200:
+            problem = f"status {response.status}"
+        elif _mime(response) != "multipart/x-mixed-replace":
+            problem = "not a multipart stream"
+        elif (boundary := stream_boundary(response.headers.get("Content-Type", ""))) is None:
+            problem = "not a multipart stream"
+        self._async_feed_answered(problem)
+        if problem is not None:
             response.close()
+            return None
+        return response, boundary
 
     async def async_will_remove_from_hass(self) -> None:
         if self._retry_timer is not None:
             self._retry_timer()
             self._retry_timer = None
+        await self._feed.async_close()
         await super().async_will_remove_from_hass()
