@@ -438,7 +438,7 @@ def test_the_page_reaches_the_new_routes_only_through_call():
 
 def test_the_page_text_for_the_ace_and_the_light():
     page = octo.DEVICE_PAGE
-    for text in ("Light on", "Light off", "Start drying", "Stop drying", "Auto-feed",
+    for text in ("Start drying", "Stop drying", "Auto-feed",
                  "LOADED", "Empty", "not drying", "humidity", "aria-pressed"):
         assert text in page, text
     assert "n't" not in page.replace("Orca", "")
@@ -446,6 +446,31 @@ def test_the_page_text_for_the_ace_and_the_light():
     for text in ("TEMP_MIN = 35", "TEMP_MAX = 65", "TEMP_STEP = 5", "HOURS_MIN = 1",
                  "HOURS_MAX = 12", "TEMP_DEFAULT = 45", "HOURS_DEFAULT = 4"):
         assert text in page, text
+
+
+def test_the_light_is_a_switch_like_auto_feed():
+    """U7: the word Light and a switch; the switch's position and color show the state, and
+    no On or Off text is on the button."""
+    page = octo.DEVICE_PAGE
+    tag = re.search(r'<button[^>]*id="light"[^>]*>(.*?)</button>', page)
+    assert tag, "no light button"
+    opening = tag.group(0)[:tag.group(0).index(">") + 1]
+    for attr in ('type="button"', 'class="lightctl"', 'aria-pressed="false"',
+                 'aria-label="Light"', "hidden"):
+        assert attr in opening, attr
+    assert tag.group(1) == '<span>Light</span><span class="switch"></span>'
+    for text in ("Light on", "Light off", ">On<", ">Off<", '"On"', '"Off"'):
+        assert text not in page, text
+    # The state is set on aria-pressed from the status, as Auto-feed's is.
+    begin = page.index("  function showStatus(doc) {")
+    body = page[begin:page.index("\n  }\n", begin)]
+    assert 'lamp.setAttribute("aria-pressed", lightOn ? "true" : "false");' in body
+    assert "lamp.textContent" not in body and "lamp.className" not in body
+    # It reuses the Auto-feed switch's look: no new colors, the old yellow is gone.
+    assert '.lightctl[aria-pressed="true"] .switch' in page
+    assert "button.light.on" not in page and "#fff3c4" not in page
+    # A click still asks for the opposite state through post().
+    assert 'post("api/anycubic/light", { on: lightOn !== true });' in page
 
 
 # --- fix round (security review) ------------------------------------------------------

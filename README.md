@@ -293,7 +293,7 @@ this: `http://<home-assistant>:8123/api/anycubic/octoprint/<name-or-serial>`.
 - Use the camera: the printer's own camera, or the Rinkhals camera when **Camera source** is set
   to **Rinkhals camera**.
 - See the printer in OrcaSlicer's **Device** tab: status, progress, temperatures, the live camera,
-  and **Pause** / **Stop**. On the Kobra S1 and S1 Max there is also a chamber **Light** button.
+  and **Pause** / **Stop**. On the Kobra S1 and S1 Max there is also a chamber **Light** switch.
   With an ACE attached, the tab shows each slot's filament, color and amount left, the box's
   humidity and temperature, and lets you start or stop drying (35–65 °C, 1–12 hours) and turn
   auto-feed on or off. Only an administrator's key can use these buttons.

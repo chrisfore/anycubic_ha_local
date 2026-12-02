@@ -28,7 +28,8 @@ bad=0
 # notice (the "Open this page…" text shown) nonotice camoff (the camera box says Camera
 # unavailable) only-known (nothing asked outside the page, its API and the camera proxy)
 # ace=N (ACE cards shown) dashed=N (slots with the empty dot) styled=N (slot dots given a
-# color) lighton lightoff lighthidden (the light button) text=<s> (on the page)
+# color) lighton lightoff (the light switch shown, its state on aria-pressed, its text only
+# "Light") lighthidden text=<s> notext=<s> (on the page, or not)
 # posted=<s> (in the POST bodies the stub logged) noposts posts=N msg=<s> (the message
 # bar's text)
 case_run() {
@@ -67,7 +68,11 @@ case_run() {
     ace=$(grep -o 'class="card ace"' "$dom" | wc -l)
     dashed=$(grep -o 'class="sw none"' "$dom" | wc -l)
     styled=$(grep -o 'class="sw" style="background-color' "$dom" | wc -l)
-    lamp=$(grep -o '<button[^>]*id="light"[^>]*>[^<]*' "$dom")
+    # The light button's opening tag, and its text with the tags taken out.
+    lamp=$(grep -o '<button[^>]*id="light"[^>]*>' "$dom")
+    local lamptext
+    lamptext=$("$python" -I -c 'import re, sys; d = open(sys.argv[1], encoding="utf-8").read(); m = re.search(r"<button[^>]*id=\"light\"[^>]*>(.*?)</button>", d, flags=re.S); sys.stdout.write(re.sub(r"<[^>]*>", "", m.group(1)).strip() if m else "")' \
+        "$dom.shown")
     posts=$(wc -l < "$req.posts")
     local ok=1 check want
     for check in "$@"; do
@@ -83,12 +88,15 @@ case_run() {
             ace=*) [ "$ace" -eq "${check#ace=}" ] || ok=0 ;;
             dashed=*) [ "$dashed" -eq "${check#dashed=}" ] || ok=0 ;;
             styled=*) [ "$styled" -eq "${check#styled=}" ] || ok=0 ;;
-            lighton) case $lamp in *'class="light on"'*'>Light on') ;; *) ok=0 ;; esac
-                     case $lamp in *hidden*) ok=0 ;; esac ;;
-            lightoff) case $lamp in *'class="light"'*'>Light off') ;; *) ok=0 ;; esac
-                      case $lamp in *hidden*) ok=0 ;; esac ;;
+            lighton|lightoff)
+                want=true; [ "$check" = lightoff ] && want=false
+                case $lamp in *"aria-pressed=\"$want\""*) ;; *) ok=0 ;; esac
+                case $lamp in *'aria-label="Light"'*) ;; *) ok=0 ;; esac
+                case $lamp in *hidden*) ok=0 ;; esac
+                [ "$lamptext" = Light ] || ok=0 ;;
             lighthidden) case $lamp in *hidden*) ;; *) ok=0 ;; esac ;;
             text=*) grep -qF -- "${check#text=}" "$dom.shown" || ok=0 ;;
+            notext=*) grep -qF -- "${check#notext=}" "$dom.shown" && ok=0 ;;
             posted=*) grep -qF -- "${check#posted=}" "$req.posts" || ok=0 ;;
             noposts) [ "$posts" -eq 0 ] || ok=0 ;;
             posts=*) [ "$posts" -eq "${check#posts=}" ] || ok=0 ;;
@@ -98,7 +106,7 @@ case_run() {
     done
     echo "$name: api=$api r401=$r401 keyless=$keyless other=$unknown message='$message'" \
         "camnote='$camnote' ace=$ace dashed=$dashed styled=$styled posts=$posts" \
-        "light='${lamp##*>}' expect: $* -> $([ $ok = 1 ] && echo OK || echo FAIL)" >> "$log"
+        "light='$lamp' lighttext='$lamptext' expect: $* -> $([ $ok = 1 ] && echo OK || echo FAIL)" >> "$log"
     [ $ok = 1 ] || bad=$((bad + 1))
 }
 
@@ -124,11 +132,13 @@ done
 
 # The ACE card and the light.
 case_run ace-ready 12000 '{"inject": "early"}' ace=1 dashed=1 styled=3 lighton r401=0 \
+    'notext=Light on' 'notext=Light off' \
     'text=28% humidity · 31° · not drying' text=LOADED 'text=Start drying' \
-    'text=60°' 'text=6 h' 'text=aria-pressed="true"' 'text=<span class="step"><button' \
+    'text=60°' 'text=6 h' 'text=aria-label="Auto-feed" aria-pressed="true"' 'text=<span class="step"><button' \
     noposts only-known
 case_run ace-drying 12000 '{"inject": "early", "ace": "drying", "light": "off"}' ace=1 \
-    lightoff 'text=drying, 3 h 20 min left' 'text=Stop drying' 'text=60°' r401=0 \
+    lightoff 'notext=Light on' 'notext=Light off' 'text=drying, 3 h 20 min left' \
+    'text=Stop drying' 'text=60°' r401=0 \
     'text=<span class="step" hidden="">' 
 case_run ace-none 12000 '{"inject": "early", "ace": "none", "light": "none"}' ace=0 \
     lighthidden r401=0 nonotice
@@ -138,10 +148,13 @@ case_run ace-badcolor 12000 '{"inject": "early", "ace": "badcolor"}' ace=1 dashe
 case_run ace-clicks 16000 '{"inject": "early", "click": ["#light",
     "#aces .step:first-child button:last-child", "#aces .step:nth-child(2) button:first-child",
     "#aces button.small", "#aces button.switch"]}' r401=0 keyless=0 lightoff \
-    'posted=/light {"on": false}' \
+    'posted=/light {"on": false}' 'notext=Light on' 'notext=Light off' \
     'posted=/ace/drying {"action": "start", "box": 0, "hours": 5, "temp": 65}' \
     'posted=/ace/auto_feed {"box": 0, "on": false}' 'text=Stop drying' \
-    'text=aria-pressed="false"' only-known
+    'text=aria-label="Auto-feed" aria-pressed="false"' only-known
+# The light switch from off: a click asks for on, and the switch shows on after the POST.
+case_run light-click-on 12000 '{"inject": "early", "light": "off", "click": ["#light"]}' \
+    'posted=/light {"on": true}' posts=1 lighton 'notext=Light on' 'notext=Light off' r401=0
 case_run ace-stop-drying 12000 '{"inject": "early", "ace": "drying", "click": ["#aces button.small"]}' \
     'posted=/ace/drying {"action": "stop", "box": 0}' 'text=Start drying' r401=0
 # A refused button: its reason stays on screen (clicked at 6 s, read at 9 s).
