@@ -290,6 +290,11 @@ this: `http://<home-assistant>:8123/api/anycubic/octoprint/<name-or-serial>`.
   is idle (it preheats). On other models it works only during a print.
 - Use the camera: the printer's own camera, or the Rinkhals camera when **Camera source** is set
   to **Rinkhals camera**.
+- See the printer in OrcaSlicer's **Device** tab: status, progress, temperatures, the live camera,
+  and **Pause** / **Stop**. Only an administrator's key can pause or stop.
+
+Tip: to see your full Home Assistant dashboard in the **Device** tab instead, put its address in
+the printer's **Device UI** setting in OrcaSlicer.
 
 ### If an upload is refused
 
