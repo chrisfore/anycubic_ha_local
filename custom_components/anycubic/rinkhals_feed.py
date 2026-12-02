@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import TYPE_CHECKING
 
@@ -39,6 +40,10 @@ FRESH_FOR = 2.0
 # The header lines of one part are a few dozen bytes; anything past this is not a part.
 _MAX_HEADER_BYTES = 8192
 _READ_SIZE = 65536
+# How long one frame may take to be sent to a viewer. A viewer whose connection is open
+# but not read (a phone app suspended, a laptop asleep) is ended after this, so it is not
+# counted as watching and the printer's stream can close.
+VIEWER_WRITE_TIMEOUT = 10.0
 # Our own part boundary for what viewers are sent; nothing the printer sent is passed on
 # except the frames themselves.
 VIEWER_BOUNDARY = "anycubicframe"
@@ -58,7 +63,9 @@ def stream_boundary(content_type: str) -> str | None:
     for param in content_type.split(";")[1:]:
         name, _, value = param.partition("=")
         if name.strip().lower() == "boundary":
-            value = value.strip().strip('"')
+            # Some servers declare the boundary with the delimiter's leading dashes; the
+            # dashes are dropped here and allowed for when the stream is read.
+            value = value.strip().strip('"').removeprefix("--")
             if value and value.isascii() and value.isprintable():
                 return value
     return None
@@ -69,13 +76,17 @@ async def iter_frames(
     """The frames of a multipart stream, each as it completes.
 
     A part may say its Content-Length or not; without one it runs to the next boundary.
+    The boundary may have been declared with or without its delimiter's leading dashes
+    (see stream_boundary); either way of sending it is read.
     Raises FeedError for a stream that is not such parts or a frame larger than
     `max_frame`, and TimeoutError when nothing arrives for STALL_TIMEOUT. Ends when the
     stream does.
     """
     delimiter = b"--" + boundary.encode("ascii")
-    # A frame without a length ends at a line break followed by the delimiter.
-    frame_end = b"\n" + delimiter
+    # A frame without a length ends at a line break followed by the delimiter (with two
+    # more dashes from a server whose declared boundary began with them).
+    frame_end = re.compile(b"\n(?:--)?" + re.escape(delimiter))
+    frame_end_span = len(delimiter) + 3
     buf = bytearray()
 
     async def more() -> None:
@@ -100,9 +111,13 @@ async def iter_frames(
         while True:
             # Whatever comes before a part's delimiter (a preamble, the line break that
             # ends the frame before) is skipped, but not without limit.
-            while (start := buf.find(delimiter)) < 0:
+            # Each read is searched once: the next search starts where a delimiter split
+            # across reads could begin.
+            searched = 0
+            while (start := buf.find(delimiter, searched)) < 0:
                 if len(buf) > max_frame:
                     raise FeedError("garbled stream")
+                searched = max(0, len(buf) - len(delimiter) + 1)
                 await more()
             del buf[:start + len(delimiter)]
             if (await line()).startswith(b"--"):
@@ -117,6 +132,10 @@ async def iter_frames(
                     value = value.strip()
                     if not value.isdigit():
                         raise FeedError("garbled stream")
+                    # Nine digits is far past any frame; more is not even turned into
+                    # a number.
+                    if len(value) > 9:
+                        raise FeedError("frame too large")
                     length = int(value)
                     if length > max_frame:
                         raise FeedError("frame too large")
@@ -127,11 +146,12 @@ async def iter_frames(
                 del buf[:length]
             else:
                 searched = 0
-                while (end := buf.find(frame_end, searched)) < 0:
+                while (found := frame_end.search(buf, searched)) is None:
                     if len(buf) > max_frame + 1:
                         raise FeedError("frame too large")
-                    searched = max(0, len(buf) - len(frame_end) + 1)
+                    searched = max(0, len(buf) - frame_end_span + 1)
                     await more()
+                end = found.start()
                 frame = bytes(buf[:end]).removesuffix(b"\r")
                 del buf[:end + 1]
                 if len(frame) > max_frame:
@@ -284,13 +304,19 @@ class SharedFeed:
             while True:
                 if self._count != sent and self._frame_from is reader:
                     sent = self._count
-                    await response.write(_part(self._frame))
+                    async with asyncio.timeout(VIEWER_WRITE_TIMEOUT):
+                        await response.write(_part(self._frame))
                     continue
                 if reader.done():
                     break
                 await self._changed.wait()
         except ConnectionResetError:
             pass  # the viewer went away
+        except TimeoutError:
+            # The viewer stopped reading. Its connection is dropped, not finished: what
+            # is still buffered for it would only wait again.
+            if (transport := getattr(request, "transport", None)) is not None:
+                transport.abort()
         return response
 
     @callback

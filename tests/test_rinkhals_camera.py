@@ -468,17 +468,26 @@ async def _settle():
 
 
 class FakeViewer:
-    """A viewer's response; `hold` makes each write wait until the test lets it go."""
+    """A viewer's request and response in one; `hold` makes each write wait until the test
+    lets it go, `gone` makes each write fail as for a closed connection."""
 
     def __init__(self, hold=False):
         self.frames = []
         self.hold = asyncio.Event() if hold else None
         self.writing = False
+        self.gone = False
+        self.aborted = False
+        self.transport = self
+
+    def abort(self):
+        self.aborted = True
 
     async def prepare(self, request):
         pass
 
     async def write(self, data):
+        if self.gone:
+            raise ConnectionResetError("Cannot write to closing transport")
         self.writing = True
         if self.hold is not None:
             await self.hold.wait()
@@ -491,9 +500,9 @@ def viewers():
     """Viewers that are tasks calling the camera directly, each with a FakeViewer."""
     made = []
 
-    def make(hass, hold=False):
+    def make(hass, hold=False, viewer=None):
         from homeassistant.components.camera.helper import get_camera_from_entity_id
-        viewer = FakeViewer(hold)
+        viewer = viewer or FakeViewer(hold)
         camera = get_camera_from_entity_id(hass, CAMERA)
         # The "request" is the viewer itself; its response is the same object.
         viewer.task = asyncio.ensure_future(camera.handle_async_mjpeg_stream(viewer))
@@ -829,3 +838,150 @@ async def test_a_frame_without_a_length_is_capped_while_it_is_read():
 ])
 def test_the_boundary_is_taken_from_the_content_type(content_type, boundary):
     assert feed_mod.stream_boundary(content_type) == boundary
+
+
+# ------------------------------------------------- review round: viewers that stop, and guards
+
+
+def _feed_of(hass):
+    from homeassistant.components.camera.helper import get_camera_from_entity_id
+    return get_camera_from_entity_id(hass, CAMERA)._feed
+
+
+async def test_a_viewer_that_stops_reading_is_ended_and_does_not_keep_the_stream(
+        hass, feed, viewers):
+    """A phone app suspended or a laptop asleep: the connection stays open but nothing
+    reads it. The viewer is ended after the write limit and no longer counted, so the
+    printer's stream closes after the grace period."""
+    from datetime import timedelta
+
+    from homeassistant.util import dt as dt_util
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    await _setup(hass, RINKHALS)
+    stream, upstream = _live_upstream()
+    feed.answers = [upstream]
+    with patch.object(feed_mod, "VIEWER_WRITE_TIMEOUT", 0.05):
+        fast, stuck = viewers(hass), viewers(hass, hold=True)
+        await _settle()
+        stream.feed_data(_part(_jpeg(1)))
+        await _settle()
+        assert stuck.writing
+        async with asyncio.timeout(5):
+            await asyncio.wait([stuck.task])
+    assert stuck.aborted, "the stuck viewer's connection was left open"
+    stream.feed_data(_part(_jpeg(2)))
+    await _settle()
+    assert fast.frames == [_jpeg(1), _jpeg(2)]
+    await _leave(fast)
+    assert _feed_of(hass)._grace is not None, "a stuck viewer is still counted as watching"
+    async_fire_time_changed(
+        hass, dt_util.utcnow() + timedelta(seconds=feed_mod.GRACE_PERIOD + 1))
+    await _settle()
+    assert upstream.closed
+
+
+async def test_a_viewer_whose_connection_is_gone_ends_alone(hass, feed, viewers):
+    await _setup(hass, RINKHALS)
+    stream, upstream = _live_upstream()
+    feed.answers = [upstream]
+    stays, goes = viewers(hass), viewers(hass)
+    await _settle()
+    stream.feed_data(_part(_jpeg(1)))
+    await _settle()
+    goes.gone = True
+    stream.feed_data(_part(_jpeg(2)))
+    await _settle()
+    assert goes.task.done() and goes.task.exception() is None
+    assert not stays.task.done()
+    stream.feed_data(_part(_jpeg(3)))
+    await _settle()
+    assert stays.frames == [_jpeg(1), _jpeg(2), _jpeg(3)]
+    assert not upstream.closed and len(feed.calls) == 1
+    stream.feed_eof()
+    await asyncio.wait([stays.task])
+
+
+async def test_a_stopped_streams_frame_is_never_served(hass, feed, viewers):
+    await _setup(hass, RINKHALS)
+    stream, upstream = _live_upstream()
+    feed.answers = [upstream]
+    first = viewers(hass)
+    await _settle()
+    stream.feed_data(_part(_jpeg(3)))
+    await _settle()
+    stream.feed_eof()
+    await asyncio.wait([first.task])
+    # Well within FRESH_FOR, but the stream has stopped: the printer is asked.
+    feed.answers = [FakeResponse()]
+    assert (await async_get_image(hass, CAMERA)).content == JPEG
+    assert feed.calls[-1][0] == "http://printer.example:8080/?action=snapshot"
+    # Nor is it the first thing the next stream's viewer is sent.
+    stream2, upstream2 = _live_upstream()
+    feed.answers = [upstream2]
+    second = viewers(hass)
+    await _settle()
+    assert second.frames == []
+    stream2.feed_eof()
+    await asyncio.wait([second.task])
+
+
+async def test_everyone_leaving_while_the_stream_opens_still_closes_it(hass, feed, viewers):
+    from datetime import timedelta
+
+    from homeassistant.util import dt as dt_util
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    await _setup(hass, RINKHALS)
+    stream, upstream = _live_upstream()
+    opened = asyncio.Event()
+
+    async def slow_get(url, **kwargs):
+        feed.calls.append((url, kwargs))
+        await opened.wait()
+        return upstream
+
+    feed.get = slow_get
+    viewer = viewers(hass)
+    await _settle()
+    await _leave(viewer)
+    opened.set()
+    await _settle()
+    assert not upstream.closed
+    async_fire_time_changed(
+        hass, dt_util.utcnow() + timedelta(seconds=feed_mod.GRACE_PERIOD + 1))
+    await _settle()
+    assert upstream.closed, "the stream was left open with nobody watching and no timer"
+
+
+async def test_nothing_is_opened_after_unload(hass, feed):
+    from homeassistant.components.camera.helper import get_camera_from_entity_id
+
+    entry = await _setup(hass, RINKHALS)
+    camera = get_camera_from_entity_id(hass, CAMERA)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    _stream, upstream = _live_upstream()
+    feed.answers = [upstream]
+    viewer = FakeViewer()
+    with patch.object(feed_mod, "viewer_response", lambda request: request):
+        assert await camera.handle_async_mjpeg_stream(viewer) is None
+    assert feed.calls == []
+
+
+async def test_a_content_length_of_any_size_is_refused_without_error():
+    data = b"--boundarydonotcross\r\nContent-Length: " + b"9" * 5000 + b"\r\n\r\n"
+    with pytest.raises(feed_mod.FeedError, match="frame too large"):
+        await _frames([data])
+
+
+@pytest.mark.parametrize("sent_dashes", [b"--", b"----"], ids=["as-declared", "rfc"])
+@pytest.mark.parametrize("length", [True, False], ids=["content-length", "no-length"])
+async def test_a_boundary_declared_with_its_dashes_is_read(sent_dashes, length):
+    """`boundary=--frame`: some servers then send `--frame`, some `----frame`."""
+    boundary = feed_mod.stream_boundary("multipart/x-mixed-replace;boundary=--frame")
+    assert boundary == "frame"
+    sent = sent_dashes[2:] + b"frame"
+    data = (_part(SMALL, length, sent) + _part(_jpeg(2)[:50], length, sent)
+            + sent_dashes + b"frame--\r\n")
+    assert await _frames([data], boundary) == [SMALL, _jpeg(2)[:50]]
