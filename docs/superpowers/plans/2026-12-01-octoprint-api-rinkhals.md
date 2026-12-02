@@ -6,13 +6,13 @@
 
 **Architecture:** Bring the contributor's code (local branch `pr25-incoming`) onto `feature/octoprint-api` as our own commits, then fix in two parallel units: heaters/entities (U2) and the HTTP API/actions (U3). A bench probe (U0) on the owner's S1 Max decides what the heater and upload-only code may do.
 
-**Tech Stack:** Python 3.13, Home Assistant custom integration, aiohttp views, pytest + pytest-homeassistant-custom-component, ruff. Venv `~/.venvs/anycubic`.
+**Tech Stack:** Python 3.13, Home Assistant custom integration, aiohttp views, pytest + pytest-homeassistant-custom-component, ruff. Venv the project's dev environment (`pip install --group dev`).
 
 **Spec:** `docs/superpowers/specs/2026-12-01-octoprint-api-rinkhals-design.md`
 
 ## Global Constraints
 
-- American English; no AI marks (no "Claude", "AI", "anthropic", no AI co-author trailers) in code, comments, commits, README, release notes.
+- American English; no tool or assistant marks and no co-author trailers other than the contributor's in code, comments, commits, README, release notes.
 - Commits carrying the contributor's code end with `Co-authored-by: Yunus Güngör <8339631+ynsgnr@users.noreply.github.com>`. Never his work email.
 - Plain `git commit`; never override git identity. Do not push. Do not touch `/tmp` with wildcards.
 - Behavior with the API unused is unchanged, except the number entities on S1/S1 Max may now set heater targets while idle.
@@ -43,7 +43,7 @@
 
 - [ ] **Step 1:** Write `scripts/gate.sh` and `scripts/chain.sh` as above; comments say why: rc file deleted first (stale rc), no pipes into tail/grep (exit code), basetemp in the notes dir (no wildcard /tmp cleanup), normal user.
 - [ ] **Step 2:** Run `scripts/gate.sh <notes>` on the branch before import. Expected: `gate.rc` = 0 (baseline).
-- [ ] **Step 3:** `git checkout pr25-incoming -- <files>`; restore version lines to 1.4.2; read README additions and fix house style (American English, no AI mention).
+- [ ] **Step 3:** `git checkout pr25-incoming -- <files>`; restore version lines to 1.4.2; read README additions and fix house style (American English, no tool mentions).
 - [ ] **Step 4:** Run gate. Expected: rc 0, his tests (`tests/test_octoprint.py` etc.) pass.
 - [ ] **Step 5:** Commit as two commits: "Gate scripts" and "Add an OctoPrint-compatible API, idle preheat and the last fault (from PR #25)" with the co-author trailer.
 

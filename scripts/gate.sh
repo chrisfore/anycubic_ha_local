@@ -11,7 +11,7 @@ fi
 notes_dir=$(realpath -m "$1")
 shift
 
-venv_bin="$HOME/.venvs/anycubic/bin"
+venv_bin="${GATE_VENV_BIN:-$HOME/.venvs/anycubic/bin}"
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 log="$notes_dir/gate.log"
 rc_file="$notes_dir/gate.rc"
@@ -36,7 +36,7 @@ if [ "$rc" -eq 0 ]; then
     # gives "Input/output error" when tests make many small files there. The
     # dir is fixed per run (notes dir name plus our pid) so it is removed by
     # its exact path below, never by a wildcard under /tmp.
-    tmp_dir="/tmp/claude-1000/anycubic-gate/$(basename "$notes_dir")-$$"
+    tmp_dir="${GATE_TMP_ROOT:-${TMPDIR:-/tmp}}/anycubic-gate/$(basename "$notes_dir")-$$"
     mkdir -p "$tmp_dir"
     echo "== pytest ($(date -Is)) basetemp=$tmp_dir" >> "$log"
     "$venv_bin/python" -m pytest -p no:cacheprovider \

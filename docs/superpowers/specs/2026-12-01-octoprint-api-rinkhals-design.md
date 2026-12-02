@@ -34,24 +34,24 @@ and with the contributor credited. It ships for every user, stock firmware and R
 - A heater command that turns a heater off or changes it in a way the user did not ask for.
 - Any heater command sent to a model where it has not been seen to work, while the entity shows
   it as applied (the issue #10 trap).
-- Any AI mark, the contributor's work email, or any secret in what is pushed.
+- Any tool mark, the contributor's work email, or any secret in what is pushed.
 - Any extra add-on required for users.
 - A print started that the user did not ask for (upload-only must never start).
 
 ## Constraints
 
-- House rules: American English; no AI marks or personal emails in commits; plain `git commit`
+- House rules: American English; no tool marks or personal emails in commits; plain `git commit`
   with the repo's identity; owner's existing behavior unchanged when the API is not used.
 - Toolchain as CI: Python 3.13, `ruff check .`, `pytest` (pytest-homeassistant-custom-component),
-  venv `~/.venvs/anycubic`. Minimum HA version stays as it is.
+  venv the project's dev environment (`pip install --group dev`). Minimum HA version stays as it is.
 - Auth stays as in the PR: an HA access token (`X-Api-Key` or Bearer); admin for any change; HA's
   ban and network-location rules apply.
 - Owner hardware for bench checks: Kobra S1 Max with Rinkhals, on the owner's HA.
 
 ## Approaches
 
-- A. Merge his PR, fix on `main` afterwards. Rejected: pushes 13 commits authored "Claude" with
-  AI trailers plus a work email, and puts untested heater changes on `main`.
+- A. Merge his PR, fix on `main` afterwards. Rejected: pushes 13 commits under another author name with
+  generated trailers plus a work email, and puts untested heater changes on `main`.
 - B. Rewrite the feature ourselves. Rejected: throws away working, tested code.
 - **C. Chosen (lead's call; owner handed over the how):** take his code onto our own branch, cut
   from `main` (65d5bd9, v1.4.2 — his branch's base, so no conflicts), as our own commits with his
