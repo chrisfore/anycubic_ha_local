@@ -151,7 +151,8 @@
      With OrcaSlicer's Moonraker agent the API key belongs to Moonraker, so there is no
      wrapper: then a Home Assistant token can come in this page's address instead, as
      #key=<token> in the Device UI setting. A fragment is never sent to any server. The page
-     takes it once and removes it from the address, and sends it only to its own API. */
+     reads it once and sends it only to its own API. The fragment stays in the address, so
+     OrcaSlicer's reload of the page still has it. */
   var nativeFetch = window.fetch;
   var fragmentKey = takeFragmentKey();
   var path = window.location.pathname;
@@ -187,12 +188,12 @@
   var lightOn = null;
   var aces = {};
 
-  /* The token in the address (#key=<token>, nothing else), or null. Any #key= is taken out
-     of the address at once, a bad one too. */
+  /* The token in the address (#key=<token>, nothing else), or null. A #key= that is not a
+     token is taken out of the address at once, so junk never stays there. */
   function takeFragmentKey() {
     var hash = window.location.hash;
     var found = /^#key=([A-Za-z0-9._-]{20,2048})$/.exec(hash);
-    if (hash.indexOf("#key=") === 0) {
+    if (!found && hash.indexOf("#key=") === 0) {
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
     }
     return found ? found[1] : null;

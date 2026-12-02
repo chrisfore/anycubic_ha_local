@@ -25,6 +25,8 @@ Config keys:
           delay would also hold back the clicks meant to land during it.
   probe   two seconds after load, the page's address is written into a div#stub-address,
           so the check can see that a #key= fragment was taken out of it
+  reload_ms  on the first load only, the page reloads itself this long after load, as
+          OrcaSlicer's reload() does (the address as it is then, fragment included)
   A Home Assistant token may also come in the address's fragment (#key=, set by the check):
   FRAGMENT is a second good key, as a token of another administrator would be.
   click   CSS selectors the page clicks, one every 700 ms from click_ms (default 6000)
@@ -99,6 +101,9 @@ async def page(request: web.Request) -> web.Response:
                     " 'POST')) { return answer; } return answer.then(function (resp) { return"
                     " new Promise(function (done) { window.setTimeout(function () {"
                     f" done(resp); }}, {int(CFG['post_delay_ms'])}); }}); }}); }}; }}());")
+    if CFG.get("reload_ms") and first:
+        tail += tag("window.addEventListener('load', function () { window.setTimeout(function () {"
+                    f" window.location.reload(); }}, {int(CFG['reload_ms'])}); }});")
     if CFG.get("probe"):
         tail += tag("window.addEventListener('load', function () { window.setTimeout(function () {"
                     " var d = document.createElement('div'); d.id = 'stub-address';"

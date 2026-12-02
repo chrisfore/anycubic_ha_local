@@ -482,9 +482,9 @@ def _node(tmp_path, source: str):
 GOOD_TOKEN = "eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJhYmMifQ.Zx-9_q"
 FRAGMENTS = [
     # (hash, token taken, address cleared)
-    ("#key=" + GOOD_TOKEN, GOOD_TOKEN, True),
-    ("#key=" + "a" * 20, "a" * 20, True),
-    ("#key=" + "a" * 2048, "a" * 2048, True),
+    ("#key=" + GOOD_TOKEN, GOOD_TOKEN, False),
+    ("#key=" + "a" * 20, "a" * 20, False),
+    ("#key=" + "a" * 2048, "a" * 2048, False),
     ("#key=" + "a" * 19, None, True),
     ("#key=" + "a" * 2049, None, True),
     ("#key=", None, True),
@@ -500,8 +500,9 @@ FRAGMENTS = [
 
 
 def test_the_fragment_key_is_taken_and_cleared(tmp_path):
-    """The page's own function, run by Node: only an exact #key=<token> is taken, and any
-    #key= is removed from the address at once."""
+    """The page's own function, run by Node: only an exact #key=<token> is taken, and it
+    stays in the address (OrcaSlicer's reload keeps it); a #key= that is not a token is
+    removed at once."""
     import json
     source = _page_function("takeFragmentKey") + (
         "\nconst out = [];\nfor (const hash of " + json.dumps([f[0] for f in FRAGMENTS]) + ") {\n"
@@ -522,6 +523,7 @@ def test_the_fragment_key_is_taken_and_cleared(tmp_path):
 def test_the_fragment_key_text():
     guard = _page_function("takeFragmentKey")
     assert "/^#key=([A-Za-z0-9._-]{20,2048})$/" in guard
+    assert 'if (!found && hash.indexOf("#key=") === 0) {' in guard
     assert ('window.history.replaceState(null, "", window.location.pathname'
             ' + window.location.search);') in guard
     page = octo.DEVICE_PAGE

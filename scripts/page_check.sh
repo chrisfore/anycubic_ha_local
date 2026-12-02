@@ -34,8 +34,9 @@ bad=0
 # posted=<s> (in the POST bodies the stub logged) noposts posts=N msg=<s> (the message
 # bar's text) keyis=<k> (every API request carried key k, and there was one) nohash (the
 # stub's probe saw the page's address, with no fragment left) notindom=<s> (not anywhere
-# in the page as dumped, script and attributes included) lastkey=<k> (the last API request
-# carried key k)
+# in the page as dumped, script and attributes included; the stub's probe div left out) lastkey=<k> (the last API request
+# carried key k) hashkept (the probe saw the address still ending in the #key= fragment the
+# case opened it with) loads=N (times the page itself was loaded)
 # A case run as suffix='#key=...' case_run ... opens the page with that fragment.
 suffix=""
 case_run() {
@@ -95,9 +96,13 @@ case_run() {
             notice) [ "$message" = "$notice_text" ] || ok=0 ;;
             keyis=*) [ "$keys" = "${check#keyis=} " ] || ok=0 ;;
             lastkey=*) [ "$lastkey" = "${check#lastkey=}" ] || ok=0 ;;
+            hashkept) case $address in *"$suffix") ;; *) ok=0 ;; esac
+                [ -n "$address" ] || ok=0 ;;
+            loads=*) [ "$(grep -c '^GET /api/anycubic/octoprint/SER-1 ' "$req")" -eq "${check#loads=}" ] || ok=0 ;;
             nohash) case $address in "http://127.0.0.1:$((port - 1))/api/anycubic/octoprint/SER-1") ;;
                     *) ok=0 ;; esac ;;
-            notindom=*) grep -qF -- "${check#notindom=}" "$dom" && ok=0 ;;
+            notindom=*) sed 's/<div id="stub-address">[^<]*<\/div>//' "$dom" \
+                    | grep -qF -- "${check#notindom=}" && ok=0 ;;
             nonotice) case $message in "Open this page from OrcaSlicer"*) ok=0 ;; esac ;;
             camoff) [ "$camnote" = "Camera unavailable" ] || ok=0 ;;
             only-known) [ "$unknown" -eq 0 ] || ok=0 ;;
@@ -185,17 +190,22 @@ case_run button-401 16000 '{"inject": "early", "post401": true, "click": ["#ligh
     r401=1 notice ace=0 lighthidden camoff
 
 # A Home Assistant token in the address's fragment (#key=), for OrcaSlicer with Moonraker:
-# no wrapper, so the page sends the token itself, and takes it out of the address.
+# no wrapper, so the page sends the token itself. A valid fragment stays in the address, so
+# OrcaSlicer's reload keeps it; one that is not a token is taken out.
 frag=frag-token-0123456789abcdef
 suffix="#key=$frag" case_run fragment-only 12000 '{"inject": "none", "probe": true,
-    "click": ["#light"]}' "api>=3" r401=0 keyless=0 "keyis=$frag" nohash nonotice \
+    "click": ["#light"]}' "api>=3" r401=0 keyless=0 "keyis=$frag" hashkept nonotice \
     "notindom=$frag" 'posted=/light {"on": false}' posts=1 only-known
+# OrcaSlicer's reload(): the page loads again from the address it has, and still works.
+suffix="#key=$frag" case_run fragment-reload 16000 '{"inject": "none", "probe": true,
+    "reload_ms": 3000}' loads=2 "api>=4" r401=0 keyless=0 "keyis=$frag" lastkey=$frag \
+    hashkept nonotice only-known
 # No wrapper is coming, so no settle wait: requests within the first second.
 suffix="#key=$frag" case_run fragment-at-once 1000 '{"inject": "none"}' "api>=1" r401=0 \
     "keyis=$frag"
 # The wrapper wins over the fragment.
 suffix="#key=$frag" case_run fragment-and-wrapper 12000 '{"inject": "early", "probe": true,
-    "click": ["#light"]}' "api>=3" r401=0 keyis=good-key nohash nonotice "notindom=$frag" \
+    "click": ["#light"]}' "api>=3" r401=0 keyis=good-key hashkept nonotice "notindom=$frag" \
     posts=1 only-known
 # A wrapper that comes after the page started with the fragment's token takes over.
 # (With a wrapper there before the page's script, the page's own fetch is the wrapper.)
@@ -213,7 +223,7 @@ suffix='#key=short' case_run fragment-short 15000 '{"inject": "none", "probe": t
 suffix='#other=x' case_run fragment-other 15000 '{"inject": "none"}' api=0 notice only-known
 # A wrong token: one refused call, then nothing.
 suffix='#key=wrong-token-0123456789abcd' case_run fragment-wrong 20000 \
-    '{"inject": "none", "probe": true}' api=1 r401=1 notice camoff nohash \
+    '{"inject": "none", "probe": true}' api=1 r401=1 notice camoff hashkept \
     notindom=wrong-token
 
 echo "done, $bad failed" >> "$log"
