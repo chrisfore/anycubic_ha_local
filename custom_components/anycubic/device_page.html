@@ -56,7 +56,7 @@
   button:disabled { opacity: 0.45; cursor: default; }
   button.stop { color: var(--stop); border-color: color-mix(in srgb, var(--stop) 45%, var(--line)); }
   .side, .left, .stack { display: grid; gap: 16px; align-content: start; }
-  button.light.on { background: #fff3c4; border-color: #e8cf6a; color: #5a4a00; }
+  button.lightctl { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .ace .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
   .ace .head .label { white-space: nowrap; }
   .ace .meta { color: var(--muted); font-size: 13px; margin-left: auto; }
@@ -77,12 +77,14 @@
   .step button { flex: none; padding: 4px 10px; border: 0; background: transparent; }
   .step span { min-width: 46px; text-align: center; font-weight: 600; }
   .ctlrow button.small { flex: none; padding: 6px 12px; margin-left: auto; }
-  button.switch { flex: none; width: 38px; height: 22px; padding: 0; border: 0; border-radius: 11px;
-                  background: var(--line); position: relative; }
-  button.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
-                         border-radius: 50%; background: #fff; }
-  button.switch[aria-pressed="true"] { background: var(--accent); }
-  button.switch[aria-pressed="true"]::after { left: auto; right: 3px; }
+  button.switch, .lightctl .switch { flex: none; width: 38px; height: 22px; padding: 0; border: 0;
+                  border-radius: 11px; background: var(--line); position: relative; }
+  button.switch::after, .lightctl .switch::after { content: ""; position: absolute; top: 3px; left: 3px;
+                         width: 16px; height: 16px; border-radius: 50%; background: #fff; }
+  button.switch[aria-pressed="true"],
+  .lightctl[aria-pressed="true"] .switch { background: var(--accent); }
+  button.switch[aria-pressed="true"]::after,
+  .lightctl[aria-pressed="true"] .switch::after { left: auto; right: 3px; }
   footer { grid-column: 1 / -1; color: var(--muted); font-size: 12px; text-align: center; }
 </style>
 </head>
@@ -104,7 +106,7 @@
     <div class="card buttons" id="controls">
       <button type="button" id="pause" disabled>Pause</button>
       <button type="button" class="stop" id="stop" disabled>Stop</button>
-      <button type="button" class="light" id="light" hidden>Light off</button>
+      <button type="button" class="lightctl" id="light" aria-pressed="false" aria-label="Light" hidden><span>Light</span><span class="switch"></span></button>
     </div>
 
     <div class="card buttons" id="confirm" hidden>
@@ -653,8 +655,7 @@
     lightOn = available && typeof light.on === "boolean" ? light.on : null;
     var lamp = $("light");
     lamp.hidden = !available;
-    lamp.textContent = lightOn ? "Light on" : "Light off";
-    lamp.className = lightOn ? "light on" : "light";
+    lamp.setAttribute("aria-pressed", lightOn ? "true" : "false");
     var list = doc && Array.isArray(doc.ace) ? doc.ace : [];
     var seen = {};
     var box = $("aces");
