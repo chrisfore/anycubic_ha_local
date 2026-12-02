@@ -27,6 +27,10 @@ bad=0
 # case <name> <budget ms> '<stub json>' <check...>; checks: api=N api>=N r401=N keyless=N
 # notice (the "Open this page…" text shown) nonotice camoff (the camera box says Camera
 # unavailable) only-known (nothing asked outside the page, its API and the camera proxy)
+# ace=N (ACE cards shown) dashed=N (slots with the empty dot) styled=N (slot dots given a
+# color) lighton lightoff lighthidden (the light button) text=<s> (on the page)
+# posted=<s> (in the POST bodies the stub logged) noposts posts=N msg=<s> (the message
+# bar's text)
 case_run() {
     local name=$1 budget=$2 cfg=$3
     shift 3
@@ -40,6 +44,7 @@ case_run() {
         sleep 0.25
     done
     : > "$req"
+    : > "$req.posts"
     timeout 240 "$chromium" --headless --no-sandbox --disable-gpu \
         --virtual-time-budget="$budget" --dump-dom \
         "http://127.0.0.1:$port/api/anycubic/octoprint/SER-1" > "$dom" 2> /dev/null
@@ -55,6 +60,15 @@ case_run() {
         -e ' /favicon.ico ' "$req" | grep -c .)
     message=$(grep -o 'id="message"[^>]*>[^<]*' "$dom" | sed 's/.*>//')
     camnote=$(grep -o 'id="camnote"[^>]*>[^<]*' "$dom" | sed 's/.*>//')
+    # The page as shown: without its script and style, which hold every label as source.
+    "$python" -I -c 'import re, sys; d = open(sys.argv[1], encoding="utf-8").read(); sys.stdout.write(re.sub(r"<(script|style)\b.*?</\1>", "", d, flags=re.S))' \
+        "$dom" > "$dom.shown"
+    local ace dashed styled lamp posts
+    ace=$(grep -o 'class="card ace"' "$dom" | wc -l)
+    dashed=$(grep -o 'class="sw none"' "$dom" | wc -l)
+    styled=$(grep -o 'class="sw" style="background-color' "$dom" | wc -l)
+    lamp=$(grep -o '<button[^>]*id="light"[^>]*>[^<]*' "$dom")
+    posts=$(wc -l < "$req.posts")
     local ok=1 check want
     for check in "$@"; do
         case $check in
@@ -66,11 +80,25 @@ case_run() {
             nonotice) case $message in "Open this page from OrcaSlicer"*) ok=0 ;; esac ;;
             camoff) [ "$camnote" = "Camera unavailable" ] || ok=0 ;;
             only-known) [ "$unknown" -eq 0 ] || ok=0 ;;
+            ace=*) [ "$ace" -eq "${check#ace=}" ] || ok=0 ;;
+            dashed=*) [ "$dashed" -eq "${check#dashed=}" ] || ok=0 ;;
+            styled=*) [ "$styled" -eq "${check#styled=}" ] || ok=0 ;;
+            lighton) case $lamp in *'class="light on"'*'>Light on') ;; *) ok=0 ;; esac
+                     case $lamp in *hidden*) ok=0 ;; esac ;;
+            lightoff) case $lamp in *'class="light"'*'>Light off') ;; *) ok=0 ;; esac
+                      case $lamp in *hidden*) ok=0 ;; esac ;;
+            lighthidden) case $lamp in *hidden*) ;; *) ok=0 ;; esac ;;
+            text=*) grep -qF -- "${check#text=}" "$dom.shown" || ok=0 ;;
+            posted=*) grep -qF -- "${check#posted=}" "$req.posts" || ok=0 ;;
+            noposts) [ "$posts" -eq 0 ] || ok=0 ;;
+            posts=*) [ "$posts" -eq "${check#posts=}" ] || ok=0 ;;
+            msg=*) [ "$message" = "${check#msg=}" ] || ok=0 ;;
             *) echo "unknown check $check" >> "$log"; ok=0 ;;
         esac
     done
     echo "$name: api=$api r401=$r401 keyless=$keyless other=$unknown message='$message'" \
-        "camnote='$camnote' expect: $* -> $([ $ok = 1 ] && echo OK || echo FAIL)" >> "$log"
+        "camnote='$camnote' ace=$ace dashed=$dashed styled=$styled posts=$posts" \
+        "light='${lamp##*>}' expect: $* -> $([ $ok = 1 ] && echo OK || echo FAIL)" >> "$log"
     [ $ok = 1 ] || bad=$((bad + 1))
 }
 
@@ -93,6 +121,38 @@ for url in '/api/camera_proxy_stream/../states' '/api/camera_proxy_stream/%2E%2e
     n=$((n + 1))
     case_run "bad-camera-$n" 8000 "{\"inject\": \"early\", \"camera\": \"$url\"}" camoff only-known r401=0
 done
+
+# The ACE card and the light.
+case_run ace-ready 12000 '{"inject": "early"}' ace=1 dashed=1 styled=3 lighton r401=0 \
+    'text=28% humidity · 31° · not drying' text=LOADED 'text=Start drying' \
+    'text=60°' 'text=6 h' 'text=aria-pressed="true"' 'text=<span class="step"><button' \
+    noposts only-known
+case_run ace-drying 12000 '{"inject": "early", "ace": "drying", "light": "off"}' ace=1 \
+    lightoff 'text=drying, 3 h 20 min left' 'text=Stop drying' 'text=60°' r401=0 \
+    'text=<span class="step" hidden="">' 
+case_run ace-none 12000 '{"inject": "early", "ace": "none", "light": "none"}' ace=0 \
+    lighthidden r401=0 nonotice
+case_run ace-badcolor 12000 '{"inject": "early", "ace": "badcolor"}' ace=1 dashed=4 styled=0 \
+    only-known
+# The buttons, clicked: light off, temperature up, time down, start drying, auto-feed off.
+case_run ace-clicks 16000 '{"inject": "early", "click": ["#light",
+    "#aces .step:first-child button:last-child", "#aces .step:nth-child(2) button:first-child",
+    "#aces button.small", "#aces button.switch"]}' r401=0 keyless=0 lightoff \
+    'posted=/light {"on": false}' \
+    'posted=/ace/drying {"action": "start", "box": 0, "hours": 5, "temp": 65}' \
+    'posted=/ace/auto_feed {"box": 0, "on": false}' 'text=Stop drying' \
+    'text=aria-pressed="false"' only-known
+case_run ace-stop-drying 12000 '{"inject": "early", "ace": "drying", "click": ["#aces button.small"]}' \
+    'posted=/ace/drying {"action": "stop", "box": 0}' 'text=Start drying' r401=0
+# A refused button: its reason stays on screen (clicked at 6 s, read at 9 s).
+case_run button-403 9000 '{"inject": "early", "post403": true, "click": ["#light"]}' \
+    'msg=Only an administrator can control the printer.' posts=1 r401=0
+# One request at a time: the first answer is held 3 s while four more clicks come.
+case_run one-at-a-time 12000 '{"inject": "early", "post_delay_ms": 3000, "click": ["#light",
+    "#light", "#aces button.switch", "#aces button.small", "#pause"]}' posts=1 r401=0
+# A button refused with 401: the notice, and nothing more.
+case_run button-401 16000 '{"inject": "early", "post401": true, "click": ["#light"]}' \
+    r401=1 notice ace=0 lighthidden camoff
 
 echo "done, $bad failed" >> "$log"
 echo "$bad" > "$out/page_check.rc"
