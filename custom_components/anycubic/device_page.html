@@ -147,8 +147,17 @@
      is kept. OrcaSlicer adds its API key to each fetch the page makes by replacing
      window.fetch with a wrapper of its own. A call without the key counts as a failed login
      in Home Assistant (and can ban this computer), so the page calls nothing until the
-     wrapper is there, and stops for good on a 401. */
+     wrapper is there, and stops for good on a 401.
+     With OrcaSlicer's Moonraker agent the API key belongs to Moonraker, so there is no
+     wrapper: then a Home Assistant token can come in this page's address instead, as
+     #key=<token> in the Device UI setting. A fragment is never sent to any server. The page
+     reads it once and sends it only to its own API. The fragment stays in the address, so
+     OrcaSlicer's reload of the page still has it. A valid fragment wins over any wrapper:
+     OrcaSlicer keeps a wrapper from another printer (another key) when this printer's API
+     key is empty, so the token goes by XMLHttpRequest, which a fetch wrapper cannot touch. */
   var nativeFetch = window.fetch;
+  var NativeRequest = window.XMLHttpRequest;
+  var fragmentKey = takeFragmentKey();
   var path = window.location.pathname;
   var base = path.charAt(path.length - 1) === "/" ? path : path + "/";
   var POLL_MS = 3000;
@@ -156,7 +165,7 @@
   var KEY_WAIT_MS = 250;
   var KEY_WAIT_TRIES = 20;
   var SETTLE_MS = 1500;
-  var NO_KEY = "Open this page from OrcaSlicer's Device tab, with the API key set.";
+  var NO_KEY = "Open this page from OrcaSlicer's Device tab, with the API key set, or add #key= and a Home Assistant token to the Device UI address.";
   var UNREACHABLE = "Home Assistant did not answer. Trying again.";
   var FAILED = "The request did not succeed.";
   var CAMERA_OFF = "Camera unavailable";
@@ -182,6 +191,17 @@
   var lightOn = null;
   var aces = {};
 
+  /* The token in the address (#key=<token>, nothing else), or null. A #key= that is not a
+     token is taken out of the address at once, so junk never stays there. */
+  function takeFragmentKey() {
+    var hash = window.location.hash;
+    var found = /^#key=([A-Za-z0-9._-]{20,2048})$/.exec(hash);
+    if (!found && hash.indexOf("#key=") === 0) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+    return found ? found[1] : null;
+  }
+
   /* Is OrcaSlicer's wrapper in place? Its script runs before this one when it reloads the
      page, and could run after it, so both are checked. */
   function keyed() {
@@ -191,11 +211,52 @@
     return Function.prototype.toString.call(current).indexOf("[native code]") < 0;
   }
 
-  /* The only way the page reaches the API. */
+  /* A path of this page's own API: relative, under the page's base, on this origin. */
+  function ownAddress(rel) {
+    if (typeof rel !== "string" || !/^api(\/[a-z_]+)+$/.test(rel)) { return null; }
+    var url = new URL(base + rel, window.location.href);
+    if (url.origin !== window.location.origin || url.pathname !== base + rel) { return null; }
+    return base + rel;
+  }
+
+  /* An XMLHttpRequest answer, in the shape the callers read from fetch. */
+  function answer(xhr) {
+    var body = xhr.responseText;
+    return {
+      status: xhr.status,
+      ok: xhr.status >= 200 && xhr.status < 300,
+      headers: { get: function (name) { return xhr.getResponseHeader(name); } },
+      text: function () { return Promise.resolve(body); },
+      json: function () { return new Promise(function (done) { done(JSON.parse(body)); }); }
+    };
+  }
+
+  /* A call with the token from the address, by XMLHttpRequest. */
+  function request(url, options, token) {
+    return new Promise(function (resolve, reject) {
+      var xhr = new NativeRequest();
+      xhr.open(options ? options.method : "GET", url);
+      xhr.setRequestHeader("X-API-Key", token);
+      xhr.setRequestHeader("Cache-Control", "no-store");
+      if (options) { xhr.setRequestHeader("Content-Type", "application/json"); }
+      xhr.onload = function () { resolve(answer(xhr)); };
+      xhr.onerror = xhr.onabort = xhr.ontimeout = function () {
+        reject(new Error("no answer"));
+      };
+      xhr.send(options ? JSON.stringify(options.body) : null);
+    });
+  }
+
+  /* The only way the page reaches the API: with the token from the address when there is
+     one (to this page's own API only), else through OrcaSlicer's wrapper. */
   function call(rel, options) {
-    if (stopped || !keyed()) {
-      return Promise.reject(new Error("no key"));
+    if (stopped) { return Promise.reject(new Error("stopped")); }
+    if (fragmentKey !== null) {
+      var url = ownAddress(rel);
+      if (url === null) { return Promise.reject(new Error("not our address")); }
+      return request(url, options, fragmentKey);
     }
+    if (!keyed()) { return Promise.reject(new Error("no key")); }
     var init = { cache: "no-store", credentials: "same-origin" };
     if (options) {
       init.method = options.method;
@@ -347,17 +408,22 @@
     noCamera(CAMERA_OFF);
   }
 
+  /* An answer shown only while the page has not stopped: a poll can still be in flight
+     when a button's 401 stops the page. */
+  function live(show) { return function (doc) { if (!stopped) { show(doc); } }; }
+
   function poll() {
     if (polling || stopped) { return; }
     polling = true;
     call("api/job").then(function (resp) {
       if (resp.status === 401) { stop(); return null; }
-      if (!resp.ok) { return refusal(resp).then(trouble); }
+      if (!resp.ok) { return refusal(resp).then(live(trouble)); }
       return resp.json().then(function (job) {
+        if (stopped) { return null; }
         showJob(job);
         return call("api/printer").then(function (printer) {
           if (printer.status === 401) { stop(); return null; }
-          if (printer.ok) { return printer.json().then(showTemperatures); }
+          if (printer.ok) { return printer.json().then(live(showTemperatures)); }
           showTemperatures(null);
           return null;
         });
@@ -365,7 +431,7 @@
         if (stopped) { return null; }
         return call("api/anycubic/status").then(function (extra) {
           if (extra.status === 401) { stop(); return null; }
-          if (extra.ok) { return extra.json().then(showStatus); }
+          if (extra.ok) { return extra.json().then(live(showStatus)); }
           showStatus(null);
           return null;
         });
@@ -401,6 +467,7 @@
       if (resp.status === 401) { stop(); return null; }
       if (!resp.ok) { noCamera(CAMERA_OFF); return null; }
       return resp.json().then(function (doc) {
+        if (stopped) { return; }
         var url = doc && doc.url;
         text("source", doc && typeof doc.source === "string" ? doc.source : "");
         if (!cameraAddress(url)) {
@@ -699,11 +766,13 @@
 
   /* OrcaSlicer swaps its wrapper and reloads the page on its loaded event; a wrapper still
      there from another printer (with another key) must not be used before that. So the
-     wait starts a moment after the load. */
+     wait starts a moment after the load. With a token from the address, the wrapper is not
+     used, so there is nothing to wait for. */
   function settled() {
     window.setTimeout(function () { waitForKey(start); }, SETTLE_MS);
   }
-  if (document.readyState === "complete") { settled(); }
+  if (fragmentKey !== null) { start(); }
+  else if (document.readyState === "complete") { settled(); }
   else { window.addEventListener("load", settled); }
 }());
 </script>

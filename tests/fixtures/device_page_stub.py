@@ -11,7 +11,9 @@ Config keys:
           none (a plain browser), early (before the page's script, as on OrcaSlicer's
           reload), late (late_ms after load), early_bad (a wrong key), orca_flow (a keyless
           first load, then a reload with the wrapper), stale_flow (an earlier printer's
-          wrapper on the first load, then the reload with this one's)
+          wrapper on the first load, then the reload with this one's), moon_flow (a
+          keyless first load, then a reload with a wrapper holding a Moonraker key, as
+          when OrcaSlicer's API key field holds one)
   job     printing or idle
   camera  the address the camera route gives (default: a camera proxy address)
   ace     the ACE unit the status route reports: ready (default), drying, none, badcolor
@@ -23,6 +25,12 @@ Config keys:
           page (a fetch wrapper on the page's timers), not by the server: headless
           Chromium's virtual time stands still while a request is open, so a server-side
           delay would also hold back the clicks meant to land during it.
+  probe   two seconds after load, the page's address is written into a div#stub-address,
+          so the check can see that a #key= fragment was taken out of it
+  reload_ms  on the first load only, the page reloads itself this long after load, as
+          OrcaSlicer's reload() does (the address as it is then, fragment included)
+  A Home Assistant token may also come in the address's fragment (#key=, set by the check):
+  FRAGMENT is a second good key, as a token of another administrator would be.
   click   CSS selectors the page clicks, one every 700 ms from click_ms (default 6000)
           after load, as a user would. Each POST body is logged to <request log>.posts
           as "path json"; the light, drying and auto-feed routes change what status reports.
@@ -41,6 +49,7 @@ CSP = (f"default-src 'none'; script-src 'nonce-{NONCE}'; style-src 'nonce-{NONCE
        "connect-src 'self'; img-src 'self'; media-src 'self'; base-uri 'none'; "
        "form-action 'none'; frame-ancestors 'self'")
 GOOD = "good-key"
+FRAGMENT = "frag-token-0123456789abcdef"
 BASE = "/api/anycubic/octoprint"
 CAMERA = "/api/camera_proxy_stream/camera.stub?token=stub"
 FRAME = (b'<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720">'
@@ -85,6 +94,8 @@ async def page(request: web.Request) -> web.Response:
         tail = tag("window.setTimeout(function () {" + orca(GOOD) + f"}}, {late_ms});")
     elif inject == "orca_flow":
         head = tag(RELOAD) if first else tag(orca(GOOD))
+    elif inject == "moon_flow":
+        head = tag(RELOAD) if first else tag(orca("moonraker-key"))
     elif inject == "stale_flow":
         head = tag(orca("old-key") + RELOAD) if first else tag(orca(GOOD))
     html = PAGE.replace("__NONCE__", NONCE).replace("<head>", "<head>" + head, 1)
@@ -94,6 +105,14 @@ async def page(request: web.Request) -> web.Response:
                     " 'POST')) { return answer; } return answer.then(function (resp) { return"
                     " new Promise(function (done) { window.setTimeout(function () {"
                     f" done(resp); }}, {int(CFG['post_delay_ms'])}); }}); }}); }}; }}());")
+    if CFG.get("reload_ms") and first:
+        tail += tag("window.addEventListener('load', function () { window.setTimeout(function () {"
+                    f" window.location.reload(); }}, {int(CFG['reload_ms'])}); }});")
+    if CFG.get("probe"):
+        tail += tag("window.addEventListener('load', function () { window.setTimeout(function () {"
+                    " var d = document.createElement('div'); d.id = 'stub-address';"
+                    " d.textContent = window.location.href; document.body.appendChild(d);"
+                    " }, 2000); });")
     if CFG.get("click"):
         tail += tag("window.addEventListener('load', function () { var list = "
                     + json.dumps(CFG["click"]) + "; var i = 0; window.setTimeout(function next() {"
@@ -107,7 +126,7 @@ async def page(request: web.Request) -> web.Response:
 
 
 def refused(request: web.Request) -> web.Response | None:
-    if request.headers.get("X-API-Key") != GOOD:
+    if request.headers.get("X-API-Key") not in (GOOD, FRAGMENT):
         log(request, 401)
         return web.Response(status=401,
                             text="The API key must be a Home Assistant access token.")
