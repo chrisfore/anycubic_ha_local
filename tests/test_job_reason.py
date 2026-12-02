@@ -301,3 +301,35 @@ async def test_pause_reason_hides_kept_fault_while_printing(hass):
         await hass.async_block_till_done()
         state = hass.states.get(sensor)
         assert state.state == "Retraction abnormal" and state.attributes["code"] == 11512
+
+
+async def test_pause_reason_kept_fault_by_phase(hass):
+    """Hidden for each sign of a running job on its own; shown in a pause; a fault pause
+    still shows while info has not caught up."""
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="SER-1", data={"host": "1.2.3.4"})
+    entry.add_to_hass(hass)
+    with patch("custom_components.anycubic.do_handshake", return_value=HS), \
+         patch("custom_components.anycubic.coordinator.mqtt_mod.AnycubicMqtt", FakeTransport):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        coord = entry.runtime_data
+        sensor = "sensor.anycubic_kobra_3_pause_reason"
+        kept = JobReason(11512, "Retraction abnormal", "stoped", False)
+
+        async def shown(printer, reason=None):
+            coord.last_error, coord.data.reason = kept, reason
+            coord.data.printer = printer
+            coord.async_update_listeners()
+            await hass.async_block_till_done()
+            return hass.states.get(sensor).state
+
+        # The printing flag alone, and a preparation phase alone.
+        assert await shown(PrinterState(raw_state="busy", printing=True)) == "unknown"
+        assert await shown(PrinterState(raw_state="busy", status="auto_leveling")) == "unknown"
+        # Paused with no reason of its own: the kept fault is what is known.
+        assert await shown(PrinterState(raw_state="busy", status="paused")) == \
+            "Retraction abnormal"
+        # A fault pause reported while info still says printing: the pause reason shows.
+        clog = JobReason(11518, "Filament is stuck", "paused", False)
+        assert await shown(PrinterState(raw_state="busy", status="printing", printing=True),
+                           clog) == "Filament is stuck"

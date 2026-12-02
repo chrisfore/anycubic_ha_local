@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import secrets
 import time
 import uuid
@@ -71,6 +72,7 @@ from .const import (
     ace_device_name,
     ace_suffix,
 )
+from .definitions import PRINTER_NUMBERS
 from .setup_failure import describe_failure, is_described
 from .store import LastFile, PrintState, PrintStore
 
@@ -127,6 +129,18 @@ START_PRINTING = "printing"
 # Any job phase, its end included: a job that has finished or stopped still left something
 # on the bed. A busy printer with no job (drying, loading filament) is in none of these.
 _JOB_SEEN = JOB_PHASES | STOPPED_PHASES | {"finished"}
+
+# The two heater commands and the target each sets, with the most the printer allows (the
+# number entities' maximum).
+_HEATER_ATTRS = {"set_nozzle_temp": "nozzle_target", "set_bed_temp": "bed_target"}
+_HEATER_MAX = {d.attr: d.native_max_value for d in PRINTER_NUMBERS
+               if d.attr in _HEATER_ATTRS.values()}
+
+
+def _sane_target(value, maximum: float) -> bool:
+    """A real, finite heater target from 0 to `maximum` (a bool or a string is not one)."""
+    return (isinstance(value, int | float) and not isinstance(value, bool)
+            and math.isfinite(value) and 0 <= value <= maximum)
 
 
 def _after_colon(reason: str) -> str:
@@ -245,6 +259,9 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
         self._report_at: float | None = None
         # One submission at a time to this printer, upload and start together.
         self.submit_lock = asyncio.Lock()
+        # One heater write at a time: each reads the other heater's target (see
+        # async_set_heater_target), which the write before it may have just changed.
+        self._heater_lock = asyncio.Lock()
         # The file being sent, for the redactor (see _job_names), and the secrets held while
         # it is sent (see redaction_identifiers).
         self._sending: tuple[str, ...] = ()
@@ -610,20 +627,21 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
         """
         return redacted_error(err, (*self.redaction_identifiers, self.host))
 
-    async def async_send_command(self, command: str, *, press: bool = False, **kwargs) -> None:
+    async def async_send_command(self, command: str, *, press: bool = False, **kwargs) -> bool:
         """Build a control command and publish it (executor — paho publish is blocking-ish).
 
         A resume is refused while the resume lock is on (see Clearing.resume_locked), from
         every caller but a checked press of Clear the bed, which says so with `press`.
+        Returns whether the command was published (False: dropped, no session).
         """
         if command == "resume" and not press and self.clearing.resume_locked:
             raise ServiceValidationError(translation_domain=DOMAIN,
                                          translation_key="resume_locked")
         if self._transport is None:
             _LOGGER.debug("dropping command %s: no transport", command)
-            return
+            return False
         topic, payload = build_command(self.hs.model_id, self.hs.device_id, command, **kwargs)
-        await self._async_publish(command, topic, payload)
+        return await self._async_publish(command, topic, payload)
 
     async def async_set_heater_target(self, command: str, value: int) -> None:
         """Set the nozzle or bed target, and show it at once. The one place that does both,
@@ -631,31 +649,57 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
 
         In a job, in any phase (heating before the first layer belongs to the job), it is a
         settings update. With no job it is the slicer's preheat, sent only to models where
-        that was seen to work, and carrying the other heater's reported target so that
-        heater is left as it is. Unknown (no report since start), the preheat is refused.
+        that was seen to work and only to a printer known to be free, carrying the other
+        heater's reported target so that heater is left as it is. Anything else is refused
+        and nothing is sent. One write at a time, so a second write reads the first one's
+        new target, not the old one.
         """
-        printer = self.data.printer
-        nozzle = command == "set_nozzle_temp"
-        if self.job_active or printer.status in JOB_PHASES:
-            await self.async_send_command(command, value=value)
-        else:
-            if self.hs.model_id not in PREHEAT_MODELS:
+        if command not in _HEATER_ATTRS:
+            raise ValueError(f"not a heater command: {command}")
+        attr = _HEATER_ATTRS[command]
+        maximum = _HEATER_MAX[attr]
+        if not _sane_target(value, maximum):
+            raise HomeAssistantError(f"The target must be a number from 0 to {int(maximum)}.")
+        value = round(value)
+        async with self._heater_lock:
+            printer = self.data.printer
+            job = self.job_active or printer.status in JOB_PHASES
+            if not job and self.hs.model_id not in PREHEAT_MODELS:
                 raise HomeAssistantError(IDLE_WRITE_REFUSED)
-            other = printer.bed_target if nozzle else printer.nozzle_target
-            if other is None:
-                raise HomeAssistantError(
-                    "The printer has not reported its temperatures yet. "
-                    "Try again in a few seconds.")
-            if nozzle:
-                await self.async_send_command("preheat", nozzle_temp=value, other_bed=int(other))
+            if not self.has_transport or not self.reachable:
+                raise HomeAssistantError(translation_domain=DOMAIN,
+                                         translation_key="printer_not_connected")
+            if job:
+                sent = await self.async_send_command(command, value=value)
             else:
-                await self.async_send_command("preheat", bed_temp=value, other_nozzle=int(other))
-        # Reflect immediately; the printer echoes the new target within a second.
-        setattr(self.data.printer, "nozzle_target" if nozzle else "bed_target", value)
-        self.async_notify_write()
+                if printer.raw_state != STATE_FREE:
+                    raise HomeAssistantError(
+                        "The printer is not ready for a temperature change. "
+                        "Try again in a few seconds.")
+                other_attr = "bed_target" if attr == "nozzle_target" else "nozzle_target"
+                other = getattr(printer, other_attr)
+                if not _sane_target(other, _HEATER_MAX[other_attr]):
+                    raise HomeAssistantError(
+                        "The printer has not reported its temperatures yet. "
+                        "Try again in a few seconds.")
+                if attr == "nozzle_target":
+                    sent = await self.async_send_command("preheat", nozzle_temp=value,
+                                                         other_bed=round(other))
+                else:
+                    sent = await self.async_send_command("preheat", bed_temp=value,
+                                                         other_nozzle=round(other))
+            if not sent:
+                # Dropped on the way (no session by then): nothing to show.
+                raise HomeAssistantError(translation_domain=DOMAIN,
+                                         translation_key="printer_not_connected")
+            # Reflect immediately; the printer echoes the new target within a second.
+            setattr(self.data.printer, attr, value)
+            self.async_notify_write()
 
-    async def _async_publish(self, command: str, topic: str, payload: dict) -> None:
-        """Publish a built command, with one redacted debug line saying what went out."""
+    async def _async_publish(self, command: str, topic: str, payload: dict) -> bool:
+        """Publish a built command, with one redacted debug line saying what went out.
+
+        Returns whether it was handed to the session (False: dropped, no session)."""
         body = json.dumps(payload)
         # The only record of what we actually put on the wire. A report is easy to observe
         # (it moves an entity); a command the printer silently discards left no trace at
@@ -679,8 +723,9 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
         if transport is None:
             # A recovery failed while this was being built. Nothing to publish into.
             _LOGGER.debug("dropping command %s: no transport", command)
-            return
+            return False
         await self.hass.async_add_executor_job(transport.publish, topic, body)
+        return True
 
     @callback
     def _apply(self, msg_type: str, data: dict) -> None:

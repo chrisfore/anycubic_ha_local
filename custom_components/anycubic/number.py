@@ -29,8 +29,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, add: AddEnt
 class AnycubicNumber(AnycubicEntity, NumberEntity):
     """A live printer setpoint.
 
-    Nozzle and bed targets work idle too (sent as a preheat). Fans are job-only: the
-    firmware discards them when idle (issue #10), so those are refused.
+    Nozzle and bed targets also work idle on the Kobra S1 and S1 Max (sent as a preheat;
+    see async_set_heater_target). Fans are job-only: the firmware discards them when idle
+    (issue #10), so those are refused.
     """
 
     entity_description: AnycubicNumberEntityDescription

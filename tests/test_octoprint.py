@@ -171,6 +171,7 @@ async def test_set_targets(api):
 
     async def record(command, **kwargs):
         sent.append((command, kwargs))
+        return True
 
     api.coord.async_send_command = record
     api.coord._apply("info", {"state": "free", "project": None, "temp": {
@@ -221,6 +222,21 @@ async def test_optimistic_write_in_one_place(api):
     await num["nozzle_target"].async_set_native_value(200)
     assert coord.data.printer.nozzle_target == 200
     assert coord._async_publish.await_count == 2
+
+
+async def test_heater_post_refused_when_printer_silent(api):
+    """The API answers a silent printer itself (409), and nothing is sent or shown."""
+    coord = api.coord
+    coord._apply("info", {"state": "free", "project": None, "temp": {
+        "target_nozzle_temp": 0, "target_hotbed_temp": 0}})
+    coord._async_publish = AsyncMock(return_value=True)
+    coord._report_at -= 3600
+    resp = await api.client.post(f"{BASE}/api/printer/bed", headers=api.key,
+                                 json={"command": "target", "target": 60})
+    assert resp.status == 409
+    assert await resp.text() == "Printer is not operational"
+    coord._async_publish.assert_not_awaited()
+    assert coord.data.printer.bed_target == 0
 
 
 async def test_the_last_error_is_reported_until_the_next_job(api):

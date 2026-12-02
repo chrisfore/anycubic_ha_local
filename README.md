@@ -288,9 +288,10 @@ multi-file uploads.
 | Select | Print speed (silent / standard / sport) |
 | ACE | Humidity, Box temperature, Drying time remaining, Loaded slot, Slot 1–4, External spool; Drying and Auto-feed switches; Drying temperature and time |
 
-**Nozzle and bed targets can be set at any time**: during a print they go to the running job, and
-on an idle printer they are sent as the slicer's preheat. **Fans and print speed can be changed only
-during a print**: the printer applies them to the running job and ignores them when idle.
+**Nozzle and bed targets** go to the running job during a print. On the Kobra S1 and S1 Max they
+can also be set on an idle printer, sent as the slicer's preheat; other models accept them only
+during a print. **Fans and print speed can be changed only during a print**: the printer applies
+them to the running job and ignores them when idle.
 
 The ACE is checked every 30 seconds; everything else updates as soon as the printer reports it.
 
