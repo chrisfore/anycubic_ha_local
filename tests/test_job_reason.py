@@ -11,7 +11,11 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.anycubic.anycubic_local import mqtt as m
 from custom_components.anycubic.anycubic_local.handshake import HandshakeResult
-from custom_components.anycubic.anycubic_local.models import JobReason, parse_reason
+from custom_components.anycubic.anycubic_local.models import (
+    JobReason,
+    PrinterState,
+    parse_reason,
+)
 from custom_components.anycubic.const import DOMAIN
 from custom_components.anycubic.coordinator import AnycubicCoordinator
 
@@ -271,3 +275,61 @@ async def test_pause_reason_sensor_keeps_the_last_fault_after_the_print(hass):
         coord._apply("info", _info("printing"))
         await hass.async_block_till_done()
         assert hass.states.get("sensor.anycubic_kobra_3_pause_reason").state == "unknown"
+
+
+async def test_pause_reason_hides_kept_fault_while_printing(hass):
+    """The kept fault is for a stopped or idle printer; a normal print shows no reason."""
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="SER-1", data={"host": "1.2.3.4"})
+    entry.add_to_hass(hass)
+    with patch("custom_components.anycubic.do_handshake", return_value=HS), \
+         patch("custom_components.anycubic.coordinator.mqtt_mod.AnycubicMqtt", FakeTransport):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        coord = entry.runtime_data
+        sensor = "sensor.anycubic_kobra_3_pause_reason"
+        coord.last_error = JobReason(11512, "Retraction abnormal", "stoped", False)
+
+        coord.data.printer = PrinterState(raw_state="busy", status="printing", printing=True)
+        coord.async_update_listeners()
+        await hass.async_block_till_done()
+        assert coord.data.reason is None or not coord.data.reason.paused
+        assert hass.states.get(sensor).state == "unknown"
+        assert "code" not in hass.states.get(sensor).attributes
+
+        coord.data.printer = PrinterState(raw_state="free", status="idle")
+        coord.async_update_listeners()
+        await hass.async_block_till_done()
+        state = hass.states.get(sensor)
+        assert state.state == "Retraction abnormal" and state.attributes["code"] == 11512
+
+
+async def test_pause_reason_kept_fault_by_phase(hass):
+    """Hidden for each sign of a running job on its own; shown in a pause; a fault pause
+    still shows while info has not caught up."""
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="SER-1", data={"host": "1.2.3.4"})
+    entry.add_to_hass(hass)
+    with patch("custom_components.anycubic.do_handshake", return_value=HS), \
+         patch("custom_components.anycubic.coordinator.mqtt_mod.AnycubicMqtt", FakeTransport):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        coord = entry.runtime_data
+        sensor = "sensor.anycubic_kobra_3_pause_reason"
+        kept = JobReason(11512, "Retraction abnormal", "stoped", False)
+
+        async def shown(printer, reason=None):
+            coord.last_error, coord.data.reason = kept, reason
+            coord.data.printer = printer
+            coord.async_update_listeners()
+            await hass.async_block_till_done()
+            return hass.states.get(sensor).state
+
+        # The printing flag alone, and a preparation phase alone.
+        assert await shown(PrinterState(raw_state="busy", printing=True)) == "unknown"
+        assert await shown(PrinterState(raw_state="busy", status="auto_leveling")) == "unknown"
+        # Paused with no reason of its own: the kept fault is what is known.
+        assert await shown(PrinterState(raw_state="busy", status="paused")) == \
+            "Retraction abnormal"
+        # A fault pause reported while info still says printing: the pause reason shows.
+        clog = JobReason(11518, "Filament is stuck", "paused", False)
+        assert await shown(PrinterState(raw_state="busy", status="printing", printing=True),
+                           clog) == "Filament is stuck"

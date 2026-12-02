@@ -398,7 +398,7 @@ def _target(value, maximum: float) -> int | None:
 class HeaterView(_OctoView):
     """POST /api/printer/tool and /api/printer/bed: set a target.
 
-    Works idle too: the coordinator sends a preheat when no job runs.
+    Works idle too on the models that allow it: the coordinator sends a preheat then.
     """
 
     def __init__(self, heater: str) -> None:
@@ -420,10 +420,10 @@ class HeaterView(_OctoView):
         if self.heater == "tool":
             targets = body.get("targets")
             value = targets.get("tool0") if isinstance(targets, dict) else None
-            command, attr, ceiling = "set_nozzle_temp", "nozzle_target", _LIMITS["nozzle_target"]
+            command, ceiling = "set_nozzle_temp", _LIMITS["nozzle_target"]
         else:
             value = body.get("target")
-            command, attr, ceiling = "set_bed_temp", "bed_target", _LIMITS["bed_target"]
+            command, ceiling = "set_bed_temp", _LIMITS["bed_target"]
         target = _target(value, ceiling)
         if target is None:
             return _text(400, f"The target must be a number from 0 to {int(ceiling)}.")
@@ -433,8 +433,7 @@ class HeaterView(_OctoView):
             await coordinator.async_set_heater_target(command, target)
         except HomeAssistantError as err:
             return _failure(err)
-        setattr(coordinator.data.printer, attr, target)
-        coordinator.async_notify_write()
+        # The coordinator has already shown the new target.
         return web.Response(status=204)
 
 
