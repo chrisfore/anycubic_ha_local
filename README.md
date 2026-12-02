@@ -308,10 +308,15 @@ the **Device** tab:
 
 1. In OrcaSlicer, set **Printer agent** to `Moonraker`, **Host** to `http://<printer>:7125`, and
    leave **API key** empty.
-2. Set **Device UI** to `https://<home-assistant>:8123/api/anycubic/octoprint#key=<token>`, where
+2. Set **Device UI** to `http://<home-assistant>:8123/api/anycubic/octoprint#key=<token>`, where
    `<token>` is a long-lived access token of an administrator (step 2 of
-   [Set it up](#set-it-up)). **Allow slicer uploads** must be on (step 1). The page takes the token from the address and sends it only to
-   Home Assistant, never to the printer.
+   [Set it up](#set-it-up)). If Home Assistant uses HTTPS, write the address as in step 3 there.
+   **Allow slicer uploads** must be on (step 1). The page takes the token from the address and
+   sends it only to Home Assistant, never to the printer.
+
+   Make a separate long-lived token just for this, so you can delete it on its own. The token is
+   saved in OrcaSlicer's printer settings; do not paste this address into a web browser or share
+   it.
 3. To pull the ACE slots into OrcaSlicer, click the sync button next to the filament list on the
    **Prepare** screen.
 

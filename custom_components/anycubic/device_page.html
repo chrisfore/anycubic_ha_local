@@ -152,8 +152,11 @@
      wrapper: then a Home Assistant token can come in this page's address instead, as
      #key=<token> in the Device UI setting. A fragment is never sent to any server. The page
      reads it once and sends it only to its own API. The fragment stays in the address, so
-     OrcaSlicer's reload of the page still has it. */
+     OrcaSlicer's reload of the page still has it. A valid fragment wins over any wrapper:
+     OrcaSlicer keeps a wrapper from another printer (another key) when this printer's API
+     key is empty, so the token goes by XMLHttpRequest, which a fetch wrapper cannot touch. */
   var nativeFetch = window.fetch;
+  var NativeRequest = window.XMLHttpRequest;
   var fragmentKey = takeFragmentKey();
   var path = window.location.pathname;
   var base = path.charAt(path.length - 1) === "/" ? path : path + "/";
@@ -216,25 +219,51 @@
     return base + rel;
   }
 
-  /* The only way the page reaches the API. OrcaSlicer's wrapper comes first; without it,
-     the token from the address goes in one header, to this page's own API only. */
+  /* An XMLHttpRequest answer, in the shape the callers read from fetch. */
+  function answer(xhr) {
+    var body = xhr.responseText;
+    return {
+      status: xhr.status,
+      ok: xhr.status >= 200 && xhr.status < 300,
+      headers: { get: function (name) { return xhr.getResponseHeader(name); } },
+      text: function () { return Promise.resolve(body); },
+      json: function () { return new Promise(function (done) { done(JSON.parse(body)); }); }
+    };
+  }
+
+  /* A call with the token from the address, by XMLHttpRequest. */
+  function request(url, options, token) {
+    return new Promise(function (resolve, reject) {
+      var xhr = new NativeRequest();
+      xhr.open(options ? options.method : "GET", url);
+      xhr.setRequestHeader("X-API-Key", token);
+      xhr.setRequestHeader("Cache-Control", "no-store");
+      if (options) { xhr.setRequestHeader("Content-Type", "application/json"); }
+      xhr.onload = function () { resolve(answer(xhr)); };
+      xhr.onerror = xhr.onabort = xhr.ontimeout = function () {
+        reject(new Error("no answer"));
+      };
+      xhr.send(options ? JSON.stringify(options.body) : null);
+    });
+  }
+
+  /* The only way the page reaches the API: with the token from the address when there is
+     one (to this page's own API only), else through OrcaSlicer's wrapper. */
   function call(rel, options) {
-    if (stopped || !(keyed() || fragmentKey !== null)) {
-      return Promise.reject(new Error("no key"));
+    if (stopped) { return Promise.reject(new Error("stopped")); }
+    if (fragmentKey !== null) {
+      var url = ownAddress(rel);
+      if (url === null) { return Promise.reject(new Error("not our address")); }
+      return request(url, options, fragmentKey);
     }
+    if (!keyed()) { return Promise.reject(new Error("no key")); }
     var init = { cache: "no-store", credentials: "same-origin" };
-    var headers = {};
     if (options) {
       init.method = options.method;
-      headers["Content-Type"] = "application/json";
+      init.headers = { "Content-Type": "application/json" };
       init.body = JSON.stringify(options.body);
     }
-    init.headers = headers;
-    if (keyed()) { return window.fetch(base + rel, init); }
-    var url = ownAddress(rel);
-    if (url === null) { return Promise.reject(new Error("not our address")); }
-    headers["X-API-Key"] = fragmentKey;
-    return nativeFetch.call(window, url, init);
+    return window.fetch(base + rel, init);
   }
 
   /* What a refusal says, as the page shows it: only our own short plain-text answers. */
@@ -379,17 +408,22 @@
     noCamera(CAMERA_OFF);
   }
 
+  /* An answer shown only while the page has not stopped: a poll can still be in flight
+     when a button's 401 stops the page. */
+  function live(show) { return function (doc) { if (!stopped) { show(doc); } }; }
+
   function poll() {
     if (polling || stopped) { return; }
     polling = true;
     call("api/job").then(function (resp) {
       if (resp.status === 401) { stop(); return null; }
-      if (!resp.ok) { return refusal(resp).then(trouble); }
+      if (!resp.ok) { return refusal(resp).then(live(trouble)); }
       return resp.json().then(function (job) {
+        if (stopped) { return null; }
         showJob(job);
         return call("api/printer").then(function (printer) {
           if (printer.status === 401) { stop(); return null; }
-          if (printer.ok) { return printer.json().then(showTemperatures); }
+          if (printer.ok) { return printer.json().then(live(showTemperatures)); }
           showTemperatures(null);
           return null;
         });
@@ -397,7 +431,7 @@
         if (stopped) { return null; }
         return call("api/anycubic/status").then(function (extra) {
           if (extra.status === 401) { stop(); return null; }
-          if (extra.ok) { return extra.json().then(showStatus); }
+          if (extra.ok) { return extra.json().then(live(showStatus)); }
           showStatus(null);
           return null;
         });
@@ -433,6 +467,7 @@
       if (resp.status === 401) { stop(); return null; }
       if (!resp.ok) { noCamera(CAMERA_OFF); return null; }
       return resp.json().then(function (doc) {
+        if (stopped) { return; }
         var url = doc && doc.url;
         text("source", doc && typeof doc.source === "string" ? doc.source : "");
         if (!cameraAddress(url)) {
@@ -731,12 +766,12 @@
 
   /* OrcaSlicer swaps its wrapper and reloads the page on its loaded event; a wrapper still
      there from another printer (with another key) must not be used before that. So the
-     wait starts a moment after the load. With a token from the address and no wrapper,
-     there is nothing to wait for. */
+     wait starts a moment after the load. With a token from the address, the wrapper is not
+     used, so there is nothing to wait for. */
   function settled() {
     window.setTimeout(function () { waitForKey(start); }, SETTLE_MS);
   }
-  if (fragmentKey !== null && !keyed()) { start(); }
+  if (fragmentKey !== null) { start(); }
   else if (document.readyState === "complete") { settled(); }
   else { window.addEventListener("load", settled); }
 }());

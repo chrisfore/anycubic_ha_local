@@ -11,7 +11,9 @@ Config keys:
           none (a plain browser), early (before the page's script, as on OrcaSlicer's
           reload), late (late_ms after load), early_bad (a wrong key), orca_flow (a keyless
           first load, then a reload with the wrapper), stale_flow (an earlier printer's
-          wrapper on the first load, then the reload with this one's)
+          wrapper on the first load, then the reload with this one's), moon_flow (a
+          keyless first load, then a reload with a wrapper holding a Moonraker key, as
+          when OrcaSlicer's API key field holds one)
   job     printing or idle
   camera  the address the camera route gives (default: a camera proxy address)
   ace     the ACE unit the status route reports: ready (default), drying, none, badcolor
@@ -92,6 +94,8 @@ async def page(request: web.Request) -> web.Response:
         tail = tag("window.setTimeout(function () {" + orca(GOOD) + f"}}, {late_ms});")
     elif inject == "orca_flow":
         head = tag(RELOAD) if first else tag(orca(GOOD))
+    elif inject == "moon_flow":
+        head = tag(RELOAD) if first else tag(orca("moonraker-key"))
     elif inject == "stale_flow":
         head = tag(orca("old-key") + RELOAD) if first else tag(orca(GOOD))
     html = PAGE.replace("__NONCE__", NONCE).replace("<head>", "<head>" + head, 1)

@@ -90,7 +90,8 @@ async def test_the_page_headers(api):
 
 def test_the_page_uses_only_relative_addresses():
     page = octo.DEVICE_PAGE
-    assert "http" not in page.lower()
+    # (XMLHttpRequest is the browser's name for a request, not an address.)
+    assert "http" not in page.lower().replace("xmlhttprequest", "")
     assert "//" not in re.sub(r"<!--.*?-->", "", page, flags=re.S).replace("://", ""), \
         "no protocol-relative address"
     # Data is put on the page as text only.
@@ -272,7 +273,8 @@ def test_the_page_never_calls_the_api_without_the_key():
     assert "KEY_WAIT_TRIES = 20" in page and "KEY_WAIT_MS = 250" in page
     # Nothing calls the API but call(), and call() refuses once stopped or with no key.
     assert page.count("window.fetch(") == 1
-    assert "if (stopped || !(keyed() || fragmentKey !== null)) {" in page
+    assert 'if (stopped) { return Promise.reject(new Error("stopped")); }' in page
+    assert 'if (!keyed()) { return Promise.reject(new Error("no key")); }' in page
     # A 401 anywhere stops polling and camera refreshes for good.
     # (the job, printer and status polls, the camera and the buttons)
     assert page.count("status === 401) { stop(); return null; }") == 5
@@ -540,23 +542,80 @@ def test_the_fragment_key_goes_only_into_the_header():
     uses = [line.strip() for line in page.splitlines() if "fragmentKey" in line]
     assert uses == [
         "var fragmentKey = takeFragmentKey();",
-        "if (stopped || !(keyed() || fragmentKey !== null)) {",
-        'headers["X-API-Key"] = fragmentKey;',
-        "if (fragmentKey !== null && !keyed()) { start(); }",
+        "if (fragmentKey !== null) {",
+        "return request(url, options, fragmentKey);",
+        "if (fragmentKey !== null) { start(); }",
     ], uses
     # The token itself lives in takeFragmentKey only as the match it returns.
     guard = _page_function("takeFragmentKey")
     assert "return found ? found[1] : null;" in guard
 
 
-def test_call_prefers_the_wrapper_and_sends_the_fragment_key_only_to_our_api():
+def test_call_prefers_the_fragment_and_sends_it_only_to_our_api():
+    """A valid fragment wins over any fetch wrapper (one left from another printer holds the
+    wrong key, and with an empty API key OrcaSlicer never replaces it). The token goes by
+    XMLHttpRequest, which a fetch wrapper cannot touch, and only to the page's own API."""
     body = _page_function("call")
-    wrapper = body.index("if (keyed()) { return window.fetch(base + rel, init); }")
+    stopped = body.index('if (stopped) { return Promise.reject(new Error("stopped")); }')
+    fragment = body.index("if (fragmentKey !== null) {")
     guard = body.index("var url = ownAddress(rel);")
-    header = body.index('headers["X-API-Key"] = fragmentKey;')
-    native = body.index("return nativeFetch.call(window, url, init);")
-    assert wrapper < guard < header < native
+    xhr = body.index("return request(url, options, fragmentKey);")
+    wrapper = body.index('if (!keyed()) { return Promise.reject(new Error("no key")); }')
+    fetch = body.index("return window.fetch(base + rel, init);")
+    assert stopped < fragment < guard < xhr < wrapper < fetch
     assert 'if (url === null) { return Promise.reject(new Error("not our address")); }' in body
+    sender = _page_function("request")
+    assert "fetch" not in sender
+    assert "var xhr = new NativeRequest();" in sender
+    assert sender.count("token") == 2, "the parameter, and one header"
+    assert 'xhr.setRequestHeader("X-API-Key", token);' in sender
+    page = octo.DEVICE_PAGE
+    # Taken when the script starts, as the native fetch is.
+    assert page.index("var NativeRequest = window.XMLHttpRequest;") < page.index(
+        "var fragmentKey = takeFragmentKey();")
+
+
+def test_the_token_request_answers_like_fetch(tmp_path):
+    """The page's request() and answer(), run by Node with a stand-in XMLHttpRequest: the
+    callers read status, ok, headers.get, text() and json() as from fetch."""
+    source = (
+        "const sent = [];\n"
+        "let reply = null;\n"
+        "function NativeRequest() { this.headers = {}; sent.push(this); }\n"
+        "NativeRequest.prototype.open = function (m, u) { this.method = m; this.url = u; };\n"
+        "NativeRequest.prototype.setRequestHeader = function (k, v) { this.headers[k] = v; };\n"
+        "NativeRequest.prototype.getResponseHeader = function (k) {"
+        " return k.toLowerCase() === 'content-type' ? reply.type : null; };\n"
+        "NativeRequest.prototype.send = function (body) { this.body = body;"
+        " const x = this; setTimeout(function () { if (reply.fail) { x.onerror(); return; }"
+        " x.status = reply.status; x.responseText = reply.text; x.onload(); }, 0); };\n"
+        + _page_function("answer") + _page_function("request") + "\n"
+        "(async function () {\n"
+        "  const out = {};\n"
+        "  reply = {status: 200, text: '{\"state\": \"Printing\"}', type: 'application/json'};\n"
+        "  let r = await request('/b/api/job', undefined, 'tok-1');\n"
+        "  out.get = [r.status, r.ok, await r.json(), sent[0].method, sent[0].url,"
+        " sent[0].headers, sent[0].body];\n"
+        "  reply = {status: 403, text: 'Only an administrator.', type: 'text/plain; charset=utf-8'};\n"
+        "  r = await request('/b/api/anycubic/light', {method: 'POST', body: {on: true}}, 'tok-1');\n"
+        "  out.post = [r.status, r.ok, r.headers.get('Content-Type'), await r.text(),"
+        " sent[1].method, sent[1].headers, sent[1].body];\n"
+        "  reply = {status: 204, text: '', type: null};\n"
+        "  r = await request('/b/api/job', {method: 'POST', body: {command: 'pause'}}, 'tok-1');\n"
+        "  out.empty = [r.status, r.ok];\n"
+        "  reply = {fail: true};\n"
+        "  out.fail = await request('/b/api/job', undefined, 'tok-1').then(() => 'answered',"
+        " () => 'rejected');\n"
+        "  process.stdout.write(JSON.stringify(out));\n"
+        "}());\n")
+    out = _node(tmp_path, source)
+    assert out["get"] == [200, True, {"state": "Printing"}, "GET", "/b/api/job",
+                          {"X-API-Key": "tok-1", "Cache-Control": "no-store"}, None]
+    assert out["post"] == [403, False, "text/plain; charset=utf-8", "Only an administrator.",
+                           "POST", {"X-API-Key": "tok-1", "Cache-Control": "no-store",
+                                    "Content-Type": "application/json"}, '{"on":true}']
+    assert out["empty"] == [204, True]
+    assert out["fail"] == "rejected"
 
 
 OWN_GOOD = ["api/job", "api/printer", "api/anycubic/status", "api/anycubic/camera",
@@ -589,10 +648,25 @@ def test_the_own_address_guard_runs(tmp_path):
 
 
 def test_the_fragment_key_skips_the_settle_wait():
-    """No wrapper is coming with a fragment key, so the page starts at once; a 401 still
-    stops it for good."""
+    """With a fragment key the wrapper does not matter, so the page starts at once; a 401
+    still stops it for good."""
     page = octo.DEVICE_PAGE
     end = page[page.index("  function settled() {"):]
-    assert "if (fragmentKey !== null && !keyed()) { start(); }" in end
+    assert "if (fragmentKey !== null) { start(); }" in end
     assert 'else if (document.readyState === "complete") { settled(); }' in end
     assert "var NO_KEY = " + '"' + NO_KEY + '";' in page
+
+
+def test_an_answer_that_lands_after_a_stop_is_not_shown():
+    """A poll already in flight when a button gets a 401 must not put the job, the
+    temperatures, the ACE cards, a refusal or the camera back over the notice."""
+    page = octo.DEVICE_PAGE
+    assert "function live(show) { return function (doc) { if (!stopped) { show(doc); } }; }" in page
+    body = _page_function("poll")
+    assert "return refusal(resp).then(live(trouble));" in body
+    assert "return resp.json().then(function (job) {\n        if (stopped) { return null; }\n" \
+        "        showJob(job);" in body
+    assert "return printer.json().then(live(showTemperatures));" in body
+    assert "return extra.json().then(live(showStatus));" in body
+    camera = _page_function("camera")
+    assert "return resp.json().then(function (doc) {\n        if (stopped) { return; }" in camera

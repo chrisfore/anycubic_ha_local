@@ -203,16 +203,30 @@ suffix="#key=$frag" case_run fragment-reload 16000 '{"inject": "none", "probe": 
 # No wrapper is coming, so no settle wait: requests within the first second.
 suffix="#key=$frag" case_run fragment-at-once 1000 '{"inject": "none"}' "api>=1" r401=0 \
     "keyis=$frag"
-# The wrapper wins over the fragment.
+# A valid fragment wins over any wrapper: its calls go by XMLHttpRequest, which a fetch
+# wrapper cannot touch.
 suffix="#key=$frag" case_run fragment-and-wrapper 12000 '{"inject": "early", "probe": true,
-    "click": ["#light"]}' "api>=3" r401=0 keyis=good-key hashkept nonotice "notindom=$frag" \
+    "click": ["#light"]}' "api>=3" r401=0 "keyis=$frag" hashkept nonotice "notindom=$frag" \
     posts=1 only-known
-# A wrapper that comes after the page started with the fragment's token takes over.
-# (With a wrapper there before the page's script, the page's own fetch is the wrapper.)
+# A wrapper that comes after the page started does not take over.
 suffix="#key=$frag" case_run fragment-then-wrapper 12000 '{"inject": "late", "late_ms": 1000}' \
-    "api>=3" r401=0 keyless=0 "keyis=$frag good-key" lastkey=good-key nonotice only-known
+    "api>=3" r401=0 keyless=0 "keyis=$frag" "lastkey=$frag" nonotice only-known
+# A wrapper left from another printer (another key), which OrcaSlicer never replaces when this
+# printer's API key is empty: the fragment's token still goes, and no 401.
+suffix="#key=$frag" case_run fragment-leftover-wrapper 12000 '{"inject": "early_bad",
+    "probe": true}' "api>=3" r401=0 keyless=0 "keyis=$frag" hashkept nonotice only-known
+# A Moonraker key left in OrcaSlicer's API key field: its wrapper comes with the reload.
+suffix="#key=$frag" case_run fragment-moon-flow 15000 '{"inject": "moon_flow", "probe": true}' \
+    loads=2 "api>=4" r401=0 keyless=0 "keyis=$frag" "lastkey=$frag" hashkept nonotice \
+    only-known
+# The buttons with the fragment's token: a refusal's text, and a 401 that stops the page.
+suffix="#key=$frag" case_run fragment-button-403 9000 '{"inject": "none", "post403": true,
+    "click": ["#light"]}' 'msg=Only an administrator can control the printer.' posts=1 r401=0 \
+    "keyis=$frag"
+suffix="#key=$frag" case_run fragment-button-401 16000 '{"inject": "none", "post401": true,
+    "click": ["#light"]}' r401=1 notice ace=0 lighthidden camoff
 suffix="#key=$frag" case_run fragment-and-orca-flow 15000 '{"inject": "orca_flow"}' \
-    "api>=3" r401=0 keyless=0 nonotice only-known
+    "api>=3" r401=0 keyless=0 "keyis=$frag" nonotice only-known
 # Fragments that are not a token: nothing asked, the notice, and a #key= still removed.
 suffix='#key=<script>' case_run fragment-bad-script 15000 '{"inject": "none", "probe": true}' \
     api=0 notice nohash only-known
