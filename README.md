@@ -279,9 +279,12 @@ A refused upload is answered as early as possible. A printer that is not reporti
 another file is being sent to, is refused before the file is read; so is a busy printer asked to
 start, when the slicer sends `print` before the file (sent after it, the file is read, then
 refused and deleted). Only one upload per printer is received at a time, a request is limited
-to 101 MB in all, and an upload that sends nothing for a minute is ended. A file sent during a
-print under the running job's own name (`part.gcode`, or `part.3mf` / `part.gcode.3mf`, which
-the printer stores as `part.gcode`) is refused: give it another name.
+to 101 MB in all (64 KB of it for the form's own headers), an upload that sends nothing for a
+minute is ended, and so is one that takes more than five minutes in all. A file sent during a
+print under the running job's own name is refused: `part.gcode`, `part.3mf` and
+`part.gcode.3mf` count as one name, in any case, since the printer stores an archive's plate as
+`part.gcode`. Give it another name. If the printer is busy and does not say which file it is
+printing, a file sent without a start is refused until it does.
 
 Not supported: file listing and deletion on the printer, the sliced file's plate selection,
 multi-file uploads.

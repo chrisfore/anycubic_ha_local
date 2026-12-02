@@ -20,6 +20,15 @@ from custom_components.anycubic import actions as octo_actions, octoprint as oct
 BASE = octo.URL_BASE
 
 
+def _failed_send():
+    from homeassistant.exceptions import HomeAssistantError
+    return HomeAssistantError(translation_domain="anycubic",
+                              translation_key="printer_not_connected")
+
+
+_FAILED = _failed_send()
+
+
 @pytest.fixture
 async def api(hass, hass_client_no_auth, hass_admin_user, env):
     refresh = await hass.auth.async_create_refresh_token(
@@ -322,7 +331,8 @@ def _form(*fields):
 
 
 def _printing(api):
-    api.coord._apply("info", {"state": "busy", "project": {"state": "printing"}})
+    api.coord._apply("info", {"state": "busy", "project": {"state": "printing",
+                                                           "filename": "benchy.gcode"}})
     assert not api.coord.idle
 
 
@@ -631,8 +641,7 @@ async def test_upload_temp_dir_removed(api, tmpd):
     assert (await _post_upload(api, _upload(False))).status == 201
     assert _left(tmpd) == []
     # after the printer refused it,
-    from homeassistant.exceptions import HomeAssistantError
-    with patch.object(octo, "async_print_path", AsyncMock(side_effect=HomeAssistantError("x"))):
+    with patch.object(octo, "async_print_path", AsyncMock(side_effect=_FAILED)):
         assert (await _post_upload(api, _upload())).status == 502
     assert _left(tmpd) == []
     # and after something unexpected.
@@ -697,10 +706,9 @@ async def test_one_upload_received_at_a_time(api, tmpd):
         assert (await first).status == 201
     # Released after a success, and after each kind of refusal.
     assert (await _post_upload(api, _form(("file", PLA_GCODE, ".hidden.gcode")))).status == 400
-    from homeassistant.exceptions import HomeAssistantError
     with patch.object(octo, "async_print_path", AsyncMock(side_effect=RuntimeError("boom"))):
         assert (await _post_upload(api, _upload())).status == 500
-    with patch.object(octo, "async_print_path", AsyncMock(side_effect=HomeAssistantError("x"))):
+    with patch.object(octo, "async_print_path", AsyncMock(side_effect=_FAILED)):
         assert (await _post_upload(api, _upload())).status == 502
     _printing(api)
     assert (await _post_upload(api, _form(("print", "true"),
@@ -835,7 +843,8 @@ async def test_part_headers_count_against_the_budget(api, monkeypatch, tmpd):
     api.send.assert_not_awaited()
 
 
-async def test_nested_multipart_counts_against_the_budget(api, monkeypatch, tmpd):
+async def test_nested_multipart_is_refused(api, monkeypatch, tmpd):
+    """No slicer nests a multipart; one is refused at its headers, never read."""
     _budget(monkeypatch, 5000, 1000)
 
     async def body():
@@ -845,7 +854,8 @@ async def test_nested_multipart_counts_against_the_budget(api, monkeypatch, tmpd
             yield b"n" * 1024
         yield b"\r\n--NN--\r\n\r\n" + _FILE_PART
 
-    assert (await _chunked_upload(api, body())).status == 413
+    resp = await _chunked_upload(api, body())
+    assert resp.status == 400, await resp.text()
     assert _left(tmpd) == [] and not octo._RECEIVING
     api.send.assert_not_awaited()
 
@@ -943,3 +953,290 @@ async def test_the_last_print_value_wins(api, tmpd):
     assert resp.status == 409
     assert _left(tmpd) == [] and not api.coord._transport.starts()
     api.send.assert_not_awaited()
+
+
+# --- closing check fixes (U3 round 2) ------------------------------------------------------
+
+_FILE_HEAD = (b"--BB\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.gcode\""
+              b"\r\n\r\n")
+
+
+def _running(api, filename, state="printing"):
+    """A job runs; `filename` ... means the report names none."""
+    project = {"state": state, "progress": 40}
+    if filename is not ...:
+        project["filename"] = filename
+    api.coord._apply("info", {"state": "busy", "project": project})
+    assert not api.coord.idle
+
+
+async def _upload_only(api, name):
+    api.send.reset_mock()
+    return await _post_upload(api, _form(("file", PLA_GCODE, name), ("print", "false")))
+
+
+_SAME_TEXT = ("That file is printing now. Give the new file another name to send it during "
+              "this print.")
+
+
+@pytest.mark.parametrize(("running", "upload_name"), [
+    # the job reported under its archive's name (as in tests/fixtures/info_report.json)
+    ("part.gcode.3mf", "part.3mf"), ("part.gcode.3mf", "part.gcode"),
+    ("part.gcode.3mf", "part.gcode.3mf"), ("part.3mf", "part.gcode.3mf"),
+    ("part.3mf", "part.gcode"), ("part.3mf", "part.3mf"),
+    # a folder in front, any case, the push-off copy, a cut space
+    (".3mf_temp/part.gcode", "part.gcode"), ("/useremain/app/gk/gcodes/part.gcode", "part.gcode"),
+    ("part-ha-pushoff.gcode", "part.gcode"), ("PART.GCODE", "part.gcode"),
+    ("part.gcode", "part .gcode")])
+async def test_same_name_variants_refused(api, tmpd, running, upload_name):
+    _running(api, running)
+    resp = await _upload_only(api, upload_name)
+    assert resp.status == 409, await resp.text()
+    assert (await resp.text()) == _SAME_TEXT
+    assert api.coord.last_guard_outcome == "upload_same_as_printing"
+    api.send.assert_not_awaited()
+    assert _left(tmpd) == []
+
+
+@pytest.mark.parametrize("filename", [..., None, ""])
+async def test_busy_printer_with_no_job_name_refuses_upload_only(api, tmpd, filename):
+    """Fail shut: with the running file's name unknown, no file can be shown to be another."""
+    _running(api, filename)
+    assert not api.coord.data.printer.filename
+    resp = await _upload_only(api, "part.gcode")
+    assert resp.status == 409
+    assert (await resp.text()) == _SAME_TEXT
+    api.send.assert_not_awaited()
+
+
+async def test_idle_printer_same_name_goes_ahead(api, tmpd):
+    api.coord._apply("info", {"state": "free", "project": {"state": "finished",
+                                                           "filename": "part.gcode"}})
+    assert api.coord.idle
+    resp = await _upload_only(api, "part.gcode")
+    assert resp.status == 201, await resp.text()
+    assert api.send.await_args.args[3] == "part.gcode"
+
+
+async def test_start_while_printing_is_still_refused_as_busy(api, tmpd):
+    _running(api, "part.gcode")
+    resp = await _post_upload(api, _upload(True, name="part.gcode"))
+    assert resp.status == 409 and "busy" in (await resp.text())
+    assert api.coord.last_guard_outcome == "printer_busy"
+
+
+_STALLS = {
+    "before any body byte": b"",
+    "in the preamble": b"junk line\r\n",
+    "half a preamble line": b"junk with no newline",
+    "inside the first boundary line": b"--B",
+    "inside a part's headers": b"--BB\r\nContent-Disposition: form-data; name=\"file\"; file",
+    "after headers, no body": _FILE_HEAD,
+    "inside the file": _FILE_HEAD + b"G1 X1\n" * 50,
+    "inside a known field": b"--BB\r\nContent-Disposition: form-data; name=\"print\"\r\n\r\ntr",
+    "inside an unknown field": b"--BB\r\nContent-Disposition: form-data; name=\"zz\"\r\n\r\nabc",
+    "between parts": _FILE_HEAD + PLA_GCODE.encode() + b"\r\n--BB\r\n",
+    "closing boundary missing": _FILE_HEAD + PLA_GCODE.encode() + b"\r\n--B",
+}
+
+
+async def _until(predicate, seconds=5.0):
+    import asyncio
+    for _ in range(int(seconds / 0.02)):
+        if predicate():
+            return True
+        await asyncio.sleep(0.02)
+    return predicate()
+
+
+@pytest.mark.parametrize("where", list(_STALLS))
+async def test_a_stall_anywhere_gives_408_and_frees_all(api, tmpd, monkeypatch, where):
+    import asyncio
+    monkeypatch.setattr(octo, "RECEIVE_IDLE_TIMEOUT", 0.3)
+    reader, writer = await _raw_partial_upload(api, _STALLS[where], declared=1_000_000)
+    try:
+        answer = await asyncio.wait_for(reader.read(4096), 10)
+    finally:
+        writer.close()
+    assert answer.startswith(b"HTTP/1.1 408"), answer[:200]
+    assert b"The upload stopped sending data." in answer
+    assert await _until(lambda: not octo._RECEIVING)
+    assert await _until(lambda: _left(tmpd) == [])
+    api.send.assert_not_awaited()
+
+
+async def test_a_trickle_is_ended_by_the_total_time_limit(api, tmpd, monkeypatch):
+    """One byte every 0.1 s never trips the 0.3 s idle limit; the total limit ends it."""
+    import asyncio
+    monkeypatch.setattr(octo, "RECEIVE_IDLE_TIMEOUT", 0.3)
+    monkeypatch.setattr(octo, "RECEIVE_TOTAL_TIMEOUT", 1.0)
+    reader, writer = await _raw_partial_upload(api, _FILE_HEAD, declared=1_000_000)
+    try:
+        assert await _until(lambda: octo._RECEIVING)
+        for _ in range(40):
+            writer.write(b";")
+            await writer.drain()
+            await asyncio.sleep(0.1)
+            if not octo._RECEIVING:
+                break
+        answer = await asyncio.wait_for(reader.read(4096), 10)
+    finally:
+        writer.close()
+    assert answer.startswith(b"HTTP/1.1 408"), answer[:200]
+    assert b"The upload took too long." in answer
+    assert await _until(lambda: not octo._RECEIVING)
+    assert await _until(lambda: _left(tmpd) == [])
+    assert (await _post_upload(api, _upload(False))).status == 201
+
+
+async def test_part_headers_have_their_own_small_allowance(api, tmpd):
+    """Header lines cost far more memory than their bytes: 64 KiB of them in all."""
+    async def body():
+        yield b"--BB\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.gcode\"\r\n"
+        for i in range(80):
+            yield f"X-H{i}: ".encode() + b"h" * 1000 + b"\r\n"
+        yield b"\r\n" + PLA_GCODE.encode() + b"\r\n--BB--\r\n"
+
+    resp = await _chunked_upload(api, body())
+    assert resp.status == 413, await resp.text()
+    assert _left(tmpd) == [] and not octo._RECEIVING
+    api.send.assert_not_awaited()
+
+
+async def test_preamble_shares_the_header_allowance(api, tmpd):
+    async def body():
+        for _ in range(80):
+            yield b"p" * 1000 + b"\r\n"
+        yield _FILE_PART
+
+    assert (await _chunked_upload(api, body())).status == 413
+    assert _left(tmpd) == [] and not octo._RECEIVING
+
+
+async def test_deeply_nested_multipart_is_refused(api, tmpd):
+    body = b""
+    for i in range(1500):
+        outer = "BB" if i == 0 else f"N{i}"
+        body += f"--{outer}\r\nContent-Type: multipart/mixed; boundary=N{i + 1}\r\n\r\n".encode()
+    resp = await _post_upload(api, body, **{"Content-Type": "multipart/form-data; boundary=BB"})
+    assert resp.status == 400, (await resp.text())[:200]
+    assert not octo._RECEIVING and _left(tmpd) == []
+
+
+def _plain_stream(loop):
+    from unittest.mock import Mock
+
+    from aiohttp.streams import StreamReader
+    return StreamReader(Mock(_reading_paused=False), 2 ** 16, loop=loop)
+
+
+def _random_body(rng, kind):
+    file = bytes(rng.randrange(256) for _ in range(rng.randrange(0, 5000)))
+    if kind == "crlf-heavy":
+        file = (b"\r\n--B" * 300) + b"x" + file + b"\r\n-" * 200 + b"\r\n--BX\r\n--B"
+    parts = [b"preamble\r\nmore\r\n"] if rng.random() < .5 else []
+    parts.append(b"--BB\r\nContent-Disposition: form-data; name=\"print\"\r\n\r\ntrue\r\n")
+    if kind == "length":
+        parts.append(b"--BB\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.gcode\""
+                     b"\r\n" + f"Content-Length: {len(file)}\r\n\r\n".encode() + file + b"\r\n")
+    elif kind == "base64":
+        import base64
+        parts.append(b"--BB\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.gcode\""
+                     b"\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+                     + base64.encodebytes(file) + b"\r\n")
+    else:
+        parts.append(_FILE_HEAD + file + b"\r\n")
+    parts.append(b"--BB\r\nContent-Type: multipart/mixed; boundary=NN\r\n\r\n--NN\r\n"
+                 b"Content-Disposition: form-data; name=\"x\"\r\n\r\ninner\r\n--NN--\r\n\r\n")
+    parts.append(b"--BB\r\nContent-Disposition: form-data; name=\"zz\"\r\n\r\n"
+                 + b"z" * rng.randrange(900) + b"\r\n")
+    parts.append(b"--BB--\r\n" + (b"epilogue\r\n" if rng.random() < .5 else b""))
+    return b"".join(parts)
+
+
+async def _meter_round(rng, kind) -> None:
+    """One random body through the meter, checked at every read."""
+    import asyncio
+
+    from aiohttp import BodyPartReader, MultipartReader
+    body = _random_body(rng, kind)
+    stream = _plain_stream(asyncio.get_running_loop())
+    budget = 10 ** 9
+    meter = octo._MeteredStream(stream, budget)
+
+    def check():
+        assert budget - meter._left == stream.total_bytes - stream._size
+
+    async def feed():
+        i = 0
+        while i < len(body):
+            n = rng.choice((1, 2, 3, 7, 64, 500, 3000))
+            stream.feed_data(body[i:i + n])
+            i += n
+            if rng.random() < .7:
+                await asyncio.sleep(0)
+        stream.feed_eof()
+
+    feeder = asyncio.ensure_future(feed())
+    reader = MultipartReader({"Content-Type": "multipart/form-data; boundary=BB"}, meter)
+    size = rng.choice((8, 64, 8192))
+    while (part := await reader.next()) is not None:
+        check()
+        if isinstance(part, BodyPartReader):
+            if rng.random() < .3:
+                await part.release()
+            else:
+                while await part.read_chunk(size):
+                    check()
+        check()
+    await feeder
+    check()
+
+
+@pytest.mark.parametrize("kind", ["plain", "crlf-heavy", "length", "base64"])
+async def test_meter_equals_bytes_taken_from_the_stream(kind):
+    """At every read, what is charged is what the reader has taken and not given back:
+    random bodies fed in random pieces, read in small and large chunks."""
+    import random
+    rng = random.Random(7)
+    for _ in range(60):
+        await _meter_round(rng, kind)
+
+
+async def test_heater_refusal_is_a_conflict(api):
+    """A heater write the coordinator turns down is the caller's to fix: 409, not 502."""
+    from homeassistant.exceptions import HomeAssistantError
+    for text in ("The printer is not ready for a temperature change. Try again in a few seconds.",
+                 "The printer has not reported its temperatures yet. Try again in a few seconds."):
+        with patch.object(type(api.coord), "async_set_heater_target",
+                          AsyncMock(side_effect=HomeAssistantError(text))):
+            resp = await api.client.post(f"{BASE}/api/printer/tool", headers=api.key,
+                                         json={"command": "target", "targets": {"tool0": 200}})
+        assert resp.status == 409
+        assert (await resp.text()) == text
+    # Its own refusal, unpatched: the bed's target has not been reported yet.
+    api.coord.data.printer.bed_target = None
+    resp = await api.client.post(f"{BASE}/api/printer/tool", headers=api.key,
+                                 json={"command": "target", "targets": {"tool0": 200}})
+    assert resp.status == 409, await resp.text()
+    assert "has not reported its temperatures" in await resp.text()
+    # A send that failed stays a bad gateway.
+    with patch.object(type(api.coord), "async_set_heater_target",
+                      AsyncMock(side_effect=_FAILED)):
+        resp = await api.client.post(f"{BASE}/api/printer/bed", headers=api.key,
+                                     json={"command": "target", "target": 60})
+    assert resp.status == 502
+
+
+async def test_part_headers_count_against_the_request_budget_too(api, monkeypatch, tmpd):
+    """Headers under their own allowance still count against the request's budget."""
+    _budget(monkeypatch, 5000, 1000)
+
+    async def body():
+        yield b"--BB\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.gcode\"\r\n"
+        for i in range(20):
+            yield f"X-H{i}: ".encode() + b"h" * 500 + b"\r\n"
+        yield b"\r\n" + PLA_GCODE.encode() + b"\r\n--BB--\r\n"
+
+    assert (await _chunked_upload(api, body())).status == 413
+    assert _left(tmpd) == [] and not octo._RECEIVING

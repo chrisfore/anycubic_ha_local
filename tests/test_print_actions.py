@@ -1039,7 +1039,8 @@ async def test_precheck(env):
 
 
 async def test_print_path_upload_only_while_printing(env):
-    env.coord._apply("info", {"state": "busy", "project": {"state": "printing"}})
+    env.coord._apply("info", {"state": "busy", "project": {"state": "printing",
+                                                           "filename": "benchy.gcode"}})
     path = env.tmp / "Desk bracket.gcode"
     path.write_text(PLA_GCODE)
     await actions_mod.async_print_path(env.hass, env.coord, path, start=False)

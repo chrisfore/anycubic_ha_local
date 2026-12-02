@@ -92,6 +92,13 @@ _RECEIVING: set[str] = set()
 # away without closing (a laptop asleep mid-upload) would otherwise hold the printer's
 # upload slot until the connection is reaped, which can take hours.
 RECEIVE_IDLE_TIMEOUT = 60.0
+# How long, in seconds, one upload may take in all: a client that trickles a byte now and
+# then never trips the idle limit, and would hold the slot for as long as it liked.
+RECEIVE_TOTAL_TIMEOUT = 300.0
+# What may be read as lines (the preamble, boundaries and part headers) in one request.
+# aiohttp keeps every header line of a part in memory at many times its size; a slicer
+# sends well under 2 kB of them.
+_MAX_LINE_BYTES = 64 * 1024
 
 
 class _TooLarge(Exception):
@@ -111,9 +118,10 @@ class _MeteredStream:
     the only calls aiohttp's multipart reader makes on the stream.
     """
 
-    def __init__(self, stream, budget: int) -> None:
+    def __init__(self, stream, budget: int, lines: int = _MAX_LINE_BYTES) -> None:
         self._stream = stream
         self._left = budget
+        self._lines_left = lines
 
     def _charge(self, data: bytes) -> bytes:
         self._left -= len(data)
@@ -132,13 +140,18 @@ class _MeteredStream:
         return self._charge(await self._within(self._stream.read(n)))
 
     async def readline(self) -> bytes:
-        return self._charge(await self._within(self._stream.readline()))
+        line = self._charge(await self._within(self._stream.readline()))
+        self._lines_left -= len(line)
+        if self._lines_left < 0:
+            raise _TooLarge
+        return line
 
     def at_eof(self) -> bool:
         return self._stream.at_eof()
 
     def unread_data(self, data: bytes) -> None:
-        # Given back to be read again: counted again then.
+        # Given back to be read again: counted again then. aiohttp gives back only what
+        # it read with read(), never a line.
         self._left += len(data)
         self._stream.unread_data(data)
 
@@ -198,7 +211,11 @@ def _printer(hass: HomeAssistant, selector: str | None) -> AnycubicCoordinator:
 
 def _failure(err: HomeAssistantError) -> web.Response:
     # A refusal (busy, bed not clear, wrong file) is the caller's to fix; the rest failed.
-    status = 409 if isinstance(err, ServiceValidationError) else 502
+    # So is a refusal with no translation of ours (a heater write the coordinator turns
+    # down: not ready, temperatures not reported yet); one of ours that is not a
+    # ServiceValidationError says that sending failed.
+    ours = getattr(err, "translation_domain", None) == DOMAIN
+    status = 409 if isinstance(err, ServiceValidationError) or not ours else 502
     text = str(err)
     if text and getattr(err, "translation_domain", None) == DOMAIN and not text.endswith("."):
         # Home Assistant strips the full stop off a translated message; ours all end with
@@ -585,7 +602,10 @@ class UploadView(_OctoView):
         directory = Path(await hass.async_add_executor_job(tempfile.mkdtemp, "anycubic-octo-"))
         try:
             try:
-                fields, path = await _receive(hass, request, directory, on_field)
+                async with asyncio.timeout(RECEIVE_TOTAL_TIMEOUT):
+                    fields, path = await _receive(hass, request, directory, on_field)
+            except TimeoutError:
+                return _text(408, "The upload took too long.")
             except _TooLarge:
                 return _text(413, "The file is too large.")
             except _Stalled:
@@ -694,7 +714,9 @@ async def _receive(hass: HomeAssistant, request: web.Request, directory: Path,
         if parts > _MAX_PARTS:
             raise ValueError("Too many fields in the upload.")
         if not isinstance(part, BodyPartReader):
-            continue
+            # A nested multipart: no slicer sends one, and aiohttp would skip it by
+            # recursion, one level per nesting.
+            raise ValueError("Nested multipart parts are not supported.")
         if part.name == "file":
             if saved is not None:
                 raise ValueError("More than one file in one upload is not supported.")

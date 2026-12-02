@@ -47,6 +47,7 @@ from .anycubic_local.printfile import (
     printer_name,
     scan_for_clearing,
     scan_purge_line,
+    split_suffix,
     write_prepared_copy,
 )
 from .clearing import bed_limit_for, cool_limit_for
@@ -326,16 +327,23 @@ def _check_idle_for(coordinator: AnycubicCoordinator, start: bool) -> None:
 def _check_not_running(coordinator: AnycubicCoordinator, name) -> None:
     """A file sent during a print must not land on the running job's own file.
 
-    The printer stores an archive's plate as plain G-code, so `part.3mf` and
-    `part.gcode.3mf` both become `part.gcode`; every name the file may be stored under is
-    compared, in any case.
+    Compared by stem, in any case: the printer stores an archive's plate as plain G-code
+    and may report a job under its archive's name, so `part.gcode`, `part.3mf` and
+    `part.gcode.3mf` are all one file. With the running file's name not known, no file can
+    be shown to be another, and the upload is refused.
     """
     running = coordinator.data.printer.filename
-    if not running:
-        return
-    running = running.replace("\\", "/").rsplit("/", 1)[-1].casefold()
-    if running in {n.casefold() for n in (name.original, name.stored, name.marked)}:
+    if not isinstance(running, str) or not running.strip():
         raise _refusal("upload_same_as_printing")
+    if _stem(running) in {_stem(name.original), _stem(name.marked)}:
+        raise _refusal("upload_same_as_printing")
+
+
+def _stem(name: str) -> str:
+    """A file name's stem for comparing: no folder, no known suffix, case-folded."""
+    base = name.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    parts = split_suffix(base)
+    return (parts[0] if parts else base).strip().casefold()
 
 
 def _check_bed(coordinator: AnycubicCoordinator) -> None:
