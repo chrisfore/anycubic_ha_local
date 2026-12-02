@@ -23,6 +23,8 @@ from custom_components.anycubic.const import (
     DOMAIN,
 )
 
+NO_KEY = ("Open this page from OrcaSlicer's Device tab, with the API key set, or add #key= and"
+          " a Home Assistant token to the Device UI address.")
 PAGE_PATHS = (BASE, f"{BASE}/", f"{BASE}/SER-1", f"{BASE}/SER-1/")
 CAMERA = "/api/anycubic/camera"
 # A model with no camera of its own.
@@ -100,7 +102,7 @@ def test_the_page_uses_only_relative_addresses():
 
 def test_the_page_text_is_plain():
     page = octo.DEVICE_PAGE
-    for text in ("Open this page from OrcaSlicer's Device tab, with the API key set.",
+    for text in (NO_KEY,
                  "Stop this print?", "Keep printing", "Idle", "Pause", "Resume", "Stop"):
         assert text in page, text
     assert "n't" not in page.replace("Orca", "")
@@ -270,7 +272,7 @@ def test_the_page_never_calls_the_api_without_the_key():
     assert "KEY_WAIT_TRIES = 20" in page and "KEY_WAIT_MS = 250" in page
     # Nothing calls the API but call(), and call() refuses once stopped or with no key.
     assert page.count("window.fetch(") == 1
-    assert "if (stopped || !keyed()) {" in page
+    assert "if (stopped || !(keyed() || fragmentKey !== null)) {" in page
     # A 401 anywhere stops polling and camera refreshes for good.
     # (the job, printer and status polls, the camera and the buttons)
     assert page.count("status === 401) { stop(); return null; }") == 5
@@ -453,3 +455,142 @@ async def test_a_good_key_clears_the_failed_login_count(counted):
     # Only that address.
     assert _failed(counted.client, "192.168.1.89") == 1
     assert not counted.ban.called
+
+
+# --- a token in the address's fragment (#key=), for OrcaSlicer with Moonraker -----------
+
+
+def _page_function(name: str) -> str:
+    page = octo.DEVICE_PAGE
+    begin = page.index(f"  function {name}(")
+    return page[begin:page.index("\n  }\n", begin) + 4]
+
+
+def _node(tmp_path, source: str):
+    import json
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is not installed")
+    script = tmp_path / "probe.js"
+    script.write_text(source)
+    return json.loads(subprocess.run([node, str(script)], capture_output=True, text=True,
+                                     check=True, timeout=30).stdout)
+
+
+GOOD_TOKEN = "eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJhYmMifQ.Zx-9_q"
+FRAGMENTS = [
+    # (hash, token taken, address cleared)
+    ("#key=" + GOOD_TOKEN, GOOD_TOKEN, True),
+    ("#key=" + "a" * 20, "a" * 20, True),
+    ("#key=" + "a" * 2048, "a" * 2048, True),
+    ("#key=" + "a" * 19, None, True),
+    ("#key=" + "a" * 2049, None, True),
+    ("#key=", None, True),
+    ("#key=<script>alert(1)</script>", None, True),
+    ("#key=" + GOOD_TOKEN + "&x=1", None, True),
+    ("#key=" + GOOD_TOKEN + "%20", None, True),
+    ("#key=" + GOOD_TOKEN + "\n", None, True),
+    ("#other=x", None, False),
+    ("#x#key=" + GOOD_TOKEN, None, False),
+    ("#KEY=" + GOOD_TOKEN, None, False),
+    ("", None, False),
+]
+
+
+def test_the_fragment_key_is_taken_and_cleared(tmp_path):
+    """The page's own function, run by Node: only an exact #key=<token> is taken, and any
+    #key= is removed from the address at once."""
+    import json
+    source = _page_function("takeFragmentKey") + (
+        "\nconst out = [];\nfor (const hash of " + json.dumps([f[0] for f in FRAGMENTS]) + ") {\n"
+        "  const calls = [];\n"
+        "  var window = {location: {hash: hash, pathname: '/api/anycubic/octoprint/SER-1',"
+        " search: '?a=1'}, history: {replaceState: function (s, t, u) {"
+        " calls.push([s, t, u]); }}};\n"
+        "  globalThis.window = window;\n"
+        "  out.push([takeFragmentKey(), calls]);\n}\n"
+        "process.stdout.write(JSON.stringify(out));\n")
+    result = _node(tmp_path, source)
+    for (hash, token, cleared), (taken, calls) in zip(FRAGMENTS, result, strict=True):
+        assert taken == token, hash[:40]
+        assert calls == ([[None, "", "/api/anycubic/octoprint/SER-1?a=1"]] if cleared else []), \
+            hash[:40]
+
+
+def test_the_fragment_key_text():
+    guard = _page_function("takeFragmentKey")
+    assert "/^#key=([A-Za-z0-9._-]{20,2048})$/" in guard
+    assert ('window.history.replaceState(null, "", window.location.pathname'
+            ' + window.location.search);') in guard
+    page = octo.DEVICE_PAGE
+    # Taken when the script starts, before anything else can read the address.
+    assert page.index("var fragmentKey = takeFragmentKey();") < page.index("function keyed()")
+
+
+def test_the_fragment_key_goes_only_into_the_header():
+    """Never to the page, the console, storage or cookies: one header on our own API."""
+    page = octo.DEVICE_PAGE
+    for name in ("localStorage", "sessionStorage", "cookie", "console.", "indexedDB",
+                "postMessage", "setAttribute(\"data", "location.hash ="):
+        assert name not in page, name
+    uses = [line.strip() for line in page.splitlines() if "fragmentKey" in line]
+    assert uses == [
+        "var fragmentKey = takeFragmentKey();",
+        "if (stopped || !(keyed() || fragmentKey !== null)) {",
+        'headers["X-API-Key"] = fragmentKey;',
+        "if (fragmentKey !== null && !keyed()) { start(); }",
+    ], uses
+    # The token itself lives in takeFragmentKey only as the match it returns.
+    guard = _page_function("takeFragmentKey")
+    assert "return found ? found[1] : null;" in guard
+
+
+def test_call_prefers_the_wrapper_and_sends_the_fragment_key_only_to_our_api():
+    body = _page_function("call")
+    wrapper = body.index("if (keyed()) { return window.fetch(base + rel, init); }")
+    guard = body.index("var url = ownAddress(rel);")
+    header = body.index('headers["X-API-Key"] = fragmentKey;')
+    native = body.index("return nativeFetch.call(window, url, init);")
+    assert wrapper < guard < header < native
+    assert 'if (url === null) { return Promise.reject(new Error("not our address")); }' in body
+
+
+OWN_GOOD = ["api/job", "api/printer", "api/anycubic/status", "api/anycubic/camera",
+            "api/anycubic/light", "api/anycubic/ace/drying", "api/anycubic/ace/auto_feed"]
+OWN_BAD = ["/api/job", "//evil.example/api/job", "https://evil.example/api/job",
+           "http:api/job", "api/../x", "api/./job", "api//job", "api/job/", "api/job?x=1",
+           "api/job#x", "API/job", "../api/job", "api", "", None, 5,
+           "api/job\nx", "api/jo b", "api/job\\x"]
+
+
+def test_the_own_address_guard_runs(tmp_path):
+    """The page's own guard, run by Node: only relative paths under the page's base, on this
+    origin. A base that would leave the origin gives nothing."""
+    import json
+    href = "https://ha.example:8123/api/anycubic/octoprint/SER-1"
+    source = (
+        "var window = {location: {href: " + json.dumps(href)
+        + ", origin: 'https://ha.example:8123'}};\n"
+        "var base = '/api/anycubic/octoprint/SER-1/';\n"
+        + _page_function("ownAddress") + "\n"
+        "const good = " + json.dumps(OWN_GOOD) + ".map(ownAddress);\n"
+        "const bad = " + json.dumps(OWN_BAD) + ".map(ownAddress);\n"
+        "base = '//evil.example/';\n"
+        "const away = ownAddress('api/job');\n"
+        "process.stdout.write(JSON.stringify({good, bad, away}));\n")
+    result = _node(tmp_path, source)
+    assert result["good"] == ["/api/anycubic/octoprint/SER-1/" + r for r in OWN_GOOD]
+    assert result["bad"] == [None] * len(OWN_BAD), list(zip(OWN_BAD, result["bad"], strict=True))
+    assert result["away"] is None
+
+
+def test_the_fragment_key_skips_the_settle_wait():
+    """No wrapper is coming with a fragment key, so the page starts at once; a 401 still
+    stops it for good."""
+    page = octo.DEVICE_PAGE
+    end = page[page.index("  function settled() {"):]
+    assert "if (fragmentKey !== null && !keyed()) { start(); }" in end
+    assert 'else if (document.readyState === "complete") { settled(); }' in end
+    assert "var NO_KEY = " + '"' + NO_KEY + '";' in page

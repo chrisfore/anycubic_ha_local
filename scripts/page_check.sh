@@ -22,6 +22,7 @@ mkdir -p "$out"
 rm -f "$out/page_check.rc"
 : > "$log"
 port=$((18500 + RANDOM % 400))
+notice_text="Open this page from OrcaSlicer's Device tab, with the API key set, or add #key= and a Home Assistant token to the Device UI address."
 bad=0
 
 # case <name> <budget ms> '<stub json>' <check...>; checks: api=N api>=N r401=N keyless=N
@@ -31,7 +32,12 @@ bad=0
 # color) lighton lightoff (the light switch shown, its state on aria-pressed, its text only
 # "Light") lighthidden text=<s> notext=<s> (on the page, or not)
 # posted=<s> (in the POST bodies the stub logged) noposts posts=N msg=<s> (the message
-# bar's text)
+# bar's text) keyis=<k> (every API request carried key k, and there was one) nohash (the
+# stub's probe saw the page's address, with no fragment left) notindom=<s> (not anywhere
+# in the page as dumped, script and attributes included) lastkey=<k> (the last API request
+# carried key k)
+# A case run as suffix='#key=...' case_run ... opens the page with that fragment.
+suffix=""
 case_run() {
     local name=$1 budget=$2 cfg=$3
     shift 3
@@ -48,7 +54,7 @@ case_run() {
     : > "$req.posts"
     timeout 240 "$chromium" --headless --no-sandbox --disable-gpu \
         --virtual-time-budget="$budget" --dump-dom \
-        "http://127.0.0.1:$port/api/anycubic/octoprint/SER-1" > "$dom" 2> /dev/null
+        "http://127.0.0.1:$port/api/anycubic/octoprint/SER-1$suffix" > "$dom" 2> /dev/null
     kill "$pid"
     wait "$pid" 2> /dev/null
     port=$((port + 1))
@@ -59,6 +65,11 @@ case_run() {
     keyless=$(grep ' /api/anycubic/octoprint/SER-1/api/' "$req" | grep -c ' - [0-9]*$')
     unknown=$(grep -v -e ' /api/anycubic/octoprint/SER-1' -e ' /api/camera_proxy_stream/camera.stub ' \
         -e ' /favicon.ico ' "$req" | grep -c .)
+    local keys address
+    keys=$(grep ' /api/anycubic/octoprint/SER-1/api/' "$req" | awk '{print $3}' | sort -u | tr '\n' ' ')
+    local lastkey
+    lastkey=$(grep ' /api/anycubic/octoprint/SER-1/api/' "$req" | tail -1 | awk '{print $3}')
+    address=$(grep -o 'id="stub-address"[^>]*>[^<]*' "$dom" | sed 's/.*>//')
     message=$(grep -o 'id="message"[^>]*>[^<]*' "$dom" | sed 's/.*>//')
     camnote=$(grep -o 'id="camnote"[^>]*>[^<]*' "$dom" | sed 's/.*>//')
     # The page as shown: without its script and style, which hold every label as source.
@@ -81,7 +92,12 @@ case_run() {
             api\>=*) want=${check#api>=}; [ "$api" -ge "$want" ] || ok=0 ;;
             r401=*) want=${check#r401=}; [ "$r401" -eq "$want" ] || ok=0 ;;
             keyless=*) want=${check#keyless=}; [ "$keyless" -eq "$want" ] || ok=0 ;;
-            notice) case $message in "Open this page from OrcaSlicer"*) ;; *) ok=0 ;; esac ;;
+            notice) [ "$message" = "$notice_text" ] || ok=0 ;;
+            keyis=*) [ "$keys" = "${check#keyis=} " ] || ok=0 ;;
+            lastkey=*) [ "$lastkey" = "${check#lastkey=}" ] || ok=0 ;;
+            nohash) case $address in "http://127.0.0.1:$((port - 1))/api/anycubic/octoprint/SER-1") ;;
+                    *) ok=0 ;; esac ;;
+            notindom=*) grep -qF -- "${check#notindom=}" "$dom" && ok=0 ;;
             nonotice) case $message in "Open this page from OrcaSlicer"*) ok=0 ;; esac ;;
             camoff) [ "$camnote" = "Camera unavailable" ] || ok=0 ;;
             only-known) [ "$unknown" -eq 0 ] || ok=0 ;;
@@ -104,7 +120,8 @@ case_run() {
             *) echo "unknown check $check" >> "$log"; ok=0 ;;
         esac
     done
-    echo "$name: api=$api r401=$r401 keyless=$keyless other=$unknown message='$message'" \
+    echo "$name: api=$api r401=$r401 keyless=$keyless keys='$keys' address='$address'" \
+        "other=$unknown message='$message'" \
         "camnote='$camnote' ace=$ace dashed=$dashed styled=$styled posts=$posts" \
         "light='$lamp' lighttext='$lamptext' expect: $* -> $([ $ok = 1 ] && echo OK || echo FAIL)" >> "$log"
     [ $ok = 1 ] || bad=$((bad + 1))
@@ -166,6 +183,38 @@ case_run one-at-a-time 12000 '{"inject": "early", "post_delay_ms": 3000, "click"
 # A button refused with 401: the notice, and nothing more.
 case_run button-401 16000 '{"inject": "early", "post401": true, "click": ["#light"]}' \
     r401=1 notice ace=0 lighthidden camoff
+
+# A Home Assistant token in the address's fragment (#key=), for OrcaSlicer with Moonraker:
+# no wrapper, so the page sends the token itself, and takes it out of the address.
+frag=frag-token-0123456789abcdef
+suffix="#key=$frag" case_run fragment-only 12000 '{"inject": "none", "probe": true,
+    "click": ["#light"]}' "api>=3" r401=0 keyless=0 "keyis=$frag" nohash nonotice \
+    "notindom=$frag" 'posted=/light {"on": false}' posts=1 only-known
+# No wrapper is coming, so no settle wait: requests within the first second.
+suffix="#key=$frag" case_run fragment-at-once 1000 '{"inject": "none"}' "api>=1" r401=0 \
+    "keyis=$frag"
+# The wrapper wins over the fragment.
+suffix="#key=$frag" case_run fragment-and-wrapper 12000 '{"inject": "early", "probe": true,
+    "click": ["#light"]}' "api>=3" r401=0 keyis=good-key nohash nonotice "notindom=$frag" \
+    posts=1 only-known
+# A wrapper that comes after the page started with the fragment's token takes over.
+# (With a wrapper there before the page's script, the page's own fetch is the wrapper.)
+suffix="#key=$frag" case_run fragment-then-wrapper 12000 '{"inject": "late", "late_ms": 1000}' \
+    "api>=3" r401=0 keyless=0 "keyis=$frag good-key" lastkey=good-key nonotice only-known
+suffix="#key=$frag" case_run fragment-and-orca-flow 15000 '{"inject": "orca_flow"}' \
+    "api>=3" r401=0 keyless=0 nonotice only-known
+# Fragments that are not a token: nothing asked, the notice, and a #key= still removed.
+suffix='#key=<script>' case_run fragment-bad-script 15000 '{"inject": "none", "probe": true}' \
+    api=0 notice nohash only-known
+suffix='#key=' case_run fragment-empty 15000 '{"inject": "none", "probe": true}' \
+    api=0 notice nohash only-known
+suffix='#key=short' case_run fragment-short 15000 '{"inject": "none", "probe": true}' \
+    api=0 notice nohash only-known
+suffix='#other=x' case_run fragment-other 15000 '{"inject": "none"}' api=0 notice only-known
+# A wrong token: one refused call, then nothing.
+suffix='#key=wrong-token-0123456789abcd' case_run fragment-wrong 20000 \
+    '{"inject": "none", "probe": true}' api=1 r401=1 notice camoff nohash \
+    notindom=wrong-token
 
 echo "done, $bad failed" >> "$log"
 echo "$bad" > "$out/page_check.rc"

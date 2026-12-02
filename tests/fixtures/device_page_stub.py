@@ -23,6 +23,10 @@ Config keys:
           page (a fetch wrapper on the page's timers), not by the server: headless
           Chromium's virtual time stands still while a request is open, so a server-side
           delay would also hold back the clicks meant to land during it.
+  probe   two seconds after load, the page's address is written into a div#stub-address,
+          so the check can see that a #key= fragment was taken out of it
+  A Home Assistant token may also come in the address's fragment (#key=, set by the check):
+  FRAGMENT is a second good key, as a token of another administrator would be.
   click   CSS selectors the page clicks, one every 700 ms from click_ms (default 6000)
           after load, as a user would. Each POST body is logged to <request log>.posts
           as "path json"; the light, drying and auto-feed routes change what status reports.
@@ -41,6 +45,7 @@ CSP = (f"default-src 'none'; script-src 'nonce-{NONCE}'; style-src 'nonce-{NONCE
        "connect-src 'self'; img-src 'self'; media-src 'self'; base-uri 'none'; "
        "form-action 'none'; frame-ancestors 'self'")
 GOOD = "good-key"
+FRAGMENT = "frag-token-0123456789abcdef"
 BASE = "/api/anycubic/octoprint"
 CAMERA = "/api/camera_proxy_stream/camera.stub?token=stub"
 FRAME = (b'<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720">'
@@ -94,6 +99,11 @@ async def page(request: web.Request) -> web.Response:
                     " 'POST')) { return answer; } return answer.then(function (resp) { return"
                     " new Promise(function (done) { window.setTimeout(function () {"
                     f" done(resp); }}, {int(CFG['post_delay_ms'])}); }}); }}); }}; }}());")
+    if CFG.get("probe"):
+        tail += tag("window.addEventListener('load', function () { window.setTimeout(function () {"
+                    " var d = document.createElement('div'); d.id = 'stub-address';"
+                    " d.textContent = window.location.href; document.body.appendChild(d);"
+                    " }, 2000); });")
     if CFG.get("click"):
         tail += tag("window.addEventListener('load', function () { var list = "
                     + json.dumps(CFG["click"]) + "; var i = 0; window.setTimeout(function next() {"
@@ -107,7 +117,7 @@ async def page(request: web.Request) -> web.Response:
 
 
 def refused(request: web.Request) -> web.Response | None:
-    if request.headers.get("X-API-Key") != GOOD:
+    if request.headers.get("X-API-Key") not in (GOOD, FRAGMENT):
         log(request, 401)
         return web.Response(status=401,
                             text="The API key must be a Home Assistant access token.")
