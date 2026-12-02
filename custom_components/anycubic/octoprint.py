@@ -49,7 +49,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from aiohttp import BodyPartReader, ClientPayloadError, MultipartReader, web
-from aiohttp.http_exceptions import BadHttpMessage
+from aiohttp.http_exceptions import BadHttpMessage, LineTooLong
 from homeassistant.auth.permissions.const import POLICY_READ
 from homeassistant.components.http.ban import process_success_login
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
@@ -138,7 +138,10 @@ class _MeteredStream:
     Every byte read counts against one budget for the request: the preamble, each part's
     headers, the parts the upload does not use (nested ones included) and the file. A
     read that waits longer than RECEIVE_IDLE_TIMEOUT for data ends the upload. These are
-    the only calls aiohttp's multipart reader makes on the stream.
+    the only calls aiohttp's multipart reader makes on the stream (3.13 and 3.14 alike):
+    read(n), readline() or readline(max_line_length=n), at_eof() and unread_data(data).
+    Each takes the arguments aiohttp's own stream takes, so a newer aiohttp that passes
+    one more fails a test here, not an upload.
     """
 
     def __init__(self, stream, budget: int, lines: int = _MAX_LINE_BYTES) -> None:
@@ -162,11 +165,21 @@ class _MeteredStream:
     async def read(self, n: int = -1) -> bytes:
         return self._charge(await self._within(self._stream.read(n)))
 
-    async def readline(self) -> bytes:
-        line = self._charge(await self._within(self._stream.readline()))
+    async def readline(self, *, max_line_length: int | None = None) -> bytes:
+        # aiohttp 3.14 (Home Assistant 2026.11) reads part headers with
+        # readline(max_line_length=...); 3.13 calls readline() with nothing, and its
+        # stream takes nothing. Pass it on only when given.
+        if max_line_length is None:
+            read = self._stream.readline()
+        else:
+            read = self._stream.readline(max_line_length=max_line_length)
+        line = self._charge(await self._within(read))
         self._lines_left -= len(line)
         if self._lines_left < 0:
             raise _TooLarge
+        if max_line_length is not None and len(line) > max_line_length:
+            # The stream refuses such a line itself; checked here too, as it does.
+            raise LineTooLong(line[:100] + b"...", max_line_length)
         return line
 
     def at_eof(self) -> bool:

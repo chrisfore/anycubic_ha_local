@@ -1522,3 +1522,82 @@ async def test_a_command_is_refused_when_the_api_goes_away_while_reading(
     resp = await api.client.post(f"{BASE}{path}", json=body, headers=api.key)
     assert resp.status == 404 and (await resp.text()) == OFF_TEXT, path
     api.coord.async_send_command.assert_not_awaited()
+
+
+class _LineStream:
+    """A stream stub that hands out set lines and records how readline was called."""
+
+    def __init__(self, *lines: bytes) -> None:
+        self.lines = list(lines)
+        self.calls: list[dict] = []
+
+    async def readline(self, **kwargs) -> bytes:
+        self.calls.append(kwargs)
+        return self.lines.pop(0)
+
+
+async def test_meter_readline_takes_max_line_length():
+    """Newer aiohttp (3.14, Home Assistant 2026.11) reads part headers with
+    readline(max_line_length=...): passed on to the stream, and every byte still charged."""
+    stream = _LineStream(b"Content-Type: text/plain\r\n", b"\r\n")
+    meter = octo._MeteredStream(stream, 1000, lines=100)
+    assert await meter.readline(max_line_length=8190) == b"Content-Type: text/plain\r\n"
+    assert stream.calls == [{"max_line_length": 8190}]
+    assert meter._left == 1000 - 26 and meter._lines_left == 100 - 26
+    # The older call, with no argument, is passed on as it came.
+    assert await meter.readline() == b"\r\n"
+    assert stream.calls[1] == {}
+    assert meter._left == 1000 - 28 and meter._lines_left == 100 - 28
+
+
+async def test_meter_readline_keeps_both_line_limits():
+    from aiohttp.http_exceptions import BadHttpMessage
+
+    # A line longer than the reader's max_line_length is refused, and counted.
+    meter = octo._MeteredStream(_LineStream(b"x" * 20 + b"\r\n"), 1000, lines=100)
+    with pytest.raises(BadHttpMessage):
+        await meter.readline(max_line_length=10)
+    assert meter._left == 1000 - 22
+    # One just at the limit goes through.
+    meter = octo._MeteredStream(_LineStream(b"x" * 8 + b"\r\n"), 1000, lines=100)
+    assert await meter.readline(max_line_length=10) == b"x" * 8 + b"\r\n"
+    # The request's own header-line allowance still applies under a larger max_line_length.
+    meter = octo._MeteredStream(_LineStream(b"y" * 60 + b"\r\n", b"y" * 60 + b"\r\n"),
+                                1000, lines=100)
+    await meter.readline(max_line_length=8190)
+    with pytest.raises(octo._TooLarge):
+        await meter.readline(max_line_length=8190)
+
+
+@pytest.mark.parametrize("name", ["read", "readline", "at_eof", "unread_data"])
+def test_meter_accepts_every_argument_of_the_stream(name):
+    """The meter stands in for aiohttp's StreamReader: each call the multipart reader
+    makes must take every argument the installed aiohttp's stream takes, the same way."""
+    import inspect
+
+    from aiohttp.streams import StreamReader
+    theirs = inspect.signature(getattr(StreamReader, name)).parameters
+    ours = inspect.signature(getattr(octo._MeteredStream, name)).parameters
+    for param in list(theirs.values())[1:]:
+        assert param.name in ours, f"{name}() lacks {param.name}"
+        assert ours[param.name].kind == param.kind, f"{name}({param.name})"
+        assert ours[param.name].default == param.default, f"{name}({param.name})"
+
+
+async def test_installed_multipart_reader_reads_through_the_meter():
+    """aiohttp's own MultipartReader, whichever version is installed, over the meter."""
+    import asyncio
+
+    from aiohttp import MultipartReader
+    stream = _plain_stream(asyncio.get_running_loop())
+    body = (b"--BB\r\nContent-Disposition: form-data; name=\"print\"\r\n\r\ntrue\r\n"
+            + _FILE_HEAD + b"G28\r\n--BB--\r\n")
+    stream.feed_data(body)
+    stream.feed_eof()
+    meter = octo._MeteredStream(stream, len(body))
+    reader = MultipartReader({"Content-Type": "multipart/form-data; boundary=BB"}, meter)
+    got = {}
+    while (part := await reader.next()) is not None:
+        got[part.name] = await part.read()
+    assert got == {"print": b"true", "file": b"G28"}
+    assert meter._left == 0
