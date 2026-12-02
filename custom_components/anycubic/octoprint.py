@@ -19,6 +19,9 @@ What it answers (the OctoPrint 1.x REST API, the part slicers and dashboards use
 * ``POST /api/printer/tool`` and ``/api/printer/bed``: set a target (with or without a print running)
 * ``POST /api/job``: ``start`` (print the last file again), ``cancel``, ``pause``
 
+Each printer's "Allow slicer uploads" option (off by default) turns this API on for it: while
+it is off, every route for that printer answers 404 (after the token is checked).
+
 Access is the same as for the actions: only an administrator's token may change anything.
 The camera's addresses in ``/api/settings`` are given to an administrator's token only.
 """
@@ -58,8 +61,10 @@ from .const import (
     CAMERA_MODELS,
     CAMERA_SOURCE_RINKHALS,
     CONF_CAMERA_SOURCE,
+    CONF_SLICER_API,
     DOMAIN,
     MODEL_NAMES,
+    SLICER_API_DEFAULT,
 )
 from .coordinator import AnycubicCoordinator
 from .definitions import PRINTER_NUMBERS
@@ -161,8 +166,18 @@ def _text(status: int, message: str) -> web.Response:
     return web.Response(status=status, text=message)
 
 
-def _authorize(hass: HomeAssistant, request: web.Request, *, admin: bool = False):
-    """Accept a Home Assistant access token as the OctoPrint API key."""
+SLICER_API_OFF = ("Slicer uploads are off for this printer. Turn on Allow slicer uploads in "
+                  "the integration's Configure dialog.")
+
+
+def _authorize(hass: HomeAssistant, request: web.Request, selector: str | None, *,
+               admin: bool = False, server_wide: bool = False):
+    """Accept a Home Assistant access token as the OctoPrint API key.
+
+    In this order: the token (401, counted as a failed login), the printer's "Allow slicer
+    uploads" option (404, for every user), then an administrator's rights where asked for
+    (403). `server_wide` is for the views that name no printer of their own.
+    """
     token = request.headers.get("X-Api-Key", "").strip()
     if not token:
         auth = request.headers.get("Authorization", "")
@@ -176,6 +191,8 @@ def _authorize(hass: HomeAssistant, request: web.Request, *, admin: bool = False
     user = refresh_token.user
     if async_user_not_allowed_do_auth(hass, user, request) is not None:
         raise web.HTTPUnauthorized(text="Access denied from this network location.")
+    if not _slicer_api_allowed(hass, selector, server_wide=server_wide):
+        raise web.HTTPNotFound(text=SLICER_API_OFF)
     if admin and not user.is_admin:
         raise web.HTTPForbidden(text="Only an administrator may control the printer.")
     return user
@@ -185,13 +202,44 @@ def _slug(value: str | None) -> str:
     return "".join(ch for ch in (value or "").lower() if ch.isalnum())
 
 
-def _printer(hass: HomeAssistant, selector: str | None) -> AnycubicCoordinator:
-    """The printer asked for: by serial number or name, or the only one set up."""
+def _matching(hass: HomeAssistant, selector: str | None) -> list[ConfigEntry]:
+    """The printers a selector names (by serial number or name); all of them without one."""
     entries: list[ConfigEntry] = printer_entries(hass)
     if selector:
         wanted = _slug(selector)
         entries = [entry for entry in entries
                    if wanted in {_slug(entry.unique_id), _slug(entry.title)}]
+    return entries
+
+
+def _slicer_api_on(entry: ConfigEntry) -> bool:
+    return bool(entry.options.get(CONF_SLICER_API, SLICER_API_DEFAULT))
+
+
+def _slicer_api_allowed(hass: HomeAssistant, selector: str | None, *,
+                        server_wide: bool) -> bool:
+    """May this request reach the API, as far as "Allow slicer uploads" goes?
+
+    A request for one printer is refused only when it names exactly one printer (or there
+    is only one) and that printer's option is off. No match, or more than one, is left to
+    _printer, which answers it as before; a printer that is off still counts there, so a
+    plain URL is never routed to the other printer. The views that name no printer
+    (server_wide) follow the printers a selector names; with none named, at least one
+    loaded printer must have the option on.
+    """
+    entries = _matching(hass, selector)
+    if server_wide:
+        if selector and entries:
+            return all(_slicer_api_on(entry) for entry in entries)
+        return any(_slicer_api_on(entry) and entry.state is ConfigEntryState.LOADED
+                   for entry in printer_entries(hass))
+    return len(entries) != 1 or _slicer_api_on(entries[0])
+
+
+def _printer(hass: HomeAssistant, selector: str | None) -> AnycubicCoordinator:
+    """The printer asked for: by serial number or name, or the only one set up."""
+    entries = _matching(hass, selector)
+    if selector:
         if not entries:
             raise web.HTTPNotFound(text=f"No printer called '{selector}'.")
         if len(entries) > 1:
@@ -339,7 +387,7 @@ class VersionView(_OctoView):
     path = "/api/version"
 
     async def get(self, request: web.Request, printer: str | None = None) -> web.Response:
-        _authorize(request.app[KEY_HASS], request)
+        _authorize(request.app[KEY_HASS], request, printer, server_wide=True)
         return self.json({"api": API_VERSION, "server": SERVER_VERSION,
                           "text": f"OctoPrint (Anycubic Home Assistant {SERVER_VERSION})"})
 
@@ -348,7 +396,7 @@ class ServerView(_OctoView):
     path = "/api/server"
 
     async def get(self, request: web.Request, printer: str | None = None) -> web.Response:
-        _authorize(request.app[KEY_HASS], request)
+        _authorize(request.app[KEY_HASS], request, printer, server_wide=True)
         return self.json({"version": SERVER_VERSION, "safemode": None})
 
 
@@ -357,7 +405,7 @@ class ConnectionView(_OctoView):
 
     async def get(self, request: web.Request, printer: str | None = None) -> web.Response:
         hass = request.app[KEY_HASS]
-        _authorize(hass, request)
+        _authorize(hass, request, printer)
         coordinator = _printer(hass, printer)
         text, _ = state_flags(coordinator)
         model = MODEL_NAMES.get(coordinator.hs.model_id, "Anycubic printer")
@@ -409,7 +457,7 @@ class SettingsView(_OctoView):
 
     async def get(self, request: web.Request, printer: str | None = None) -> web.Response:
         hass = request.app[KEY_HASS]
-        user = _authorize(hass, request)
+        user = _authorize(hass, request, printer)
         coordinator = _printer(hass, printer)
         name = MODEL_NAMES.get(coordinator.hs.model_id, "Anycubic printer")
         # The URLs carry the printer's address and, on newer models, a camera session token
@@ -429,7 +477,7 @@ class ProfilesView(_OctoView):
 
     async def get(self, request: web.Request, printer: str | None = None) -> web.Response:
         hass = request.app[KEY_HASS]
-        _authorize(hass, request)
+        _authorize(hass, request, printer)
         coordinator = _printer(hass, printer)
         name = MODEL_NAMES.get(coordinator.hs.model_id, "Anycubic printer")
         return self.json({"profiles": {"_default": {
@@ -442,7 +490,7 @@ class PrinterView(_OctoView):
 
     async def get(self, request: web.Request, printer: str | None = None) -> web.Response:
         hass = request.app[KEY_HASS]
-        _authorize(hass, request)
+        _authorize(hass, request, printer)
         coordinator = _printer(hass, printer)
         if not coordinator.reachable:
             # OctoPrint's own answer for a printer that is not connected.
@@ -455,12 +503,12 @@ class JobView(_OctoView):
 
     async def get(self, request: web.Request, printer: str | None = None) -> web.Response:
         hass = request.app[KEY_HASS]
-        _authorize(hass, request)
+        _authorize(hass, request, printer)
         return self.json(job_document(_printer(hass, printer)))
 
     async def post(self, request: web.Request, printer: str | None = None) -> web.Response:
         hass = request.app[KEY_HASS]
-        _authorize(hass, request, admin=True)
+        _authorize(hass, request, printer, admin=True)
         coordinator = _printer(hass, printer)
         try:
             body = await request.json()
@@ -517,7 +565,7 @@ class HeaterView(_OctoView):
 
     async def post(self, request: web.Request, printer: str | None = None) -> web.Response:
         hass = request.app[KEY_HASS]
-        _authorize(hass, request, admin=True)
+        _authorize(hass, request, printer, admin=True)
         coordinator = _printer(hass, printer)
         try:
             body = await request.json()
@@ -550,7 +598,7 @@ class FilesView(_OctoView):
 
     async def get(self, request: web.Request, printer: str | None = None) -> web.Response:
         hass = request.app[KEY_HASS]
-        _authorize(hass, request)
+        _authorize(hass, request, printer)
         record = _printer(hass, printer).last_file
         files = [] if record is None else [{
             "name": record.name, "display": record.name, "path": record.name,
@@ -567,7 +615,7 @@ class UploadView(_OctoView):
     async def post(self, request: web.Request, location: str,
                    printer: str | None = None) -> web.Response:
         hass = request.app[KEY_HASS]
-        _authorize(hass, request, admin=True)
+        _authorize(hass, request, printer, admin=True)
         if location not in ("local", "sdcard"):
             return _text(404, f"Unknown location '{location}'.")
         coordinator = _printer(hass, printer)

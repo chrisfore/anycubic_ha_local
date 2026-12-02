@@ -526,3 +526,67 @@ async def test_a_mistake_in_the_handshake_itself_is_not_passed_off_as_cannot_con
     with _printers({NEW: TypeError("a bug")}):
         with pytest.raises(TypeError):
             await _submit(hass, await _start(hass), NEW)
+
+
+# ------------------------------------------------- "Allow slicer uploads"
+
+SLICER_LABEL = "Allow slicer uploads"
+SLICER_HELP = ("Lets a slicer such as OrcaSlicer send files to this printer through Home "
+               "Assistant.")
+
+
+def _options_entry(hass, options=None):
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="SER-1", data={"host": "1.2.3.4"},
+                            options=options or {})
+    entry.add_to_hass(hass)
+    return entry
+
+
+async def _save(hass, entry, answer):
+    """Open Configure, submit `answer`; how many reloads it asked for."""
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    with patch.object(hass.config_entries, "async_schedule_reload") as reload_:
+        done = await hass.config_entries.options.async_configure(flow["flow_id"], answer)
+        await hass.async_block_till_done()
+    assert done["type"] == FlowResultType.CREATE_ENTRY
+    return reload_.call_count
+
+
+async def test_options_offer_slicer_uploads_off_by_default(hass):
+    entry = _options_entry(hass)
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    assert flow["type"] == FlowResultType.FORM
+    assert "slicer_api" in flow["data_schema"].schema
+    assert flow["data_schema"]({})["slicer_api"] is False
+
+
+async def test_options_save_slicer_uploads_and_reload_on_change(hass):
+    entry = _options_entry(hass)
+    assert await _save(hass, entry, {"camera_source": "printer", "slicer_api": True}) == 1
+    assert entry.options["slicer_api"] is True
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    assert flow["data_schema"]({})["slicer_api"] is True, "the form opens on what is saved"
+    # The same again: nothing changed, nothing reloaded.
+    assert await _save(hass, entry, {"camera_source": "printer", "slicer_api": True}) == 0
+    assert await _save(hass, entry, {"camera_source": "printer", "slicer_api": False}) == 1
+    assert entry.options["slicer_api"] is False
+
+
+async def test_saving_an_older_entry_unchanged_does_not_reload(hass):
+    # An entry from before the option: saving the form as it opens changes nothing.
+    entry = _options_entry(hass, {"camera_source": "rinkhals"})
+    assert await _save(hass, entry, {"camera_source": "rinkhals"}) == 0
+    assert entry.options == {"camera_source": "rinkhals"}
+
+
+def test_slicer_uploads_strings_in_both_files():
+    import json
+    from pathlib import Path
+
+    from custom_components.anycubic import config_flow
+    base = Path(config_flow.__file__).parent
+    for name in ("strings.json", "translations/en.json"):
+        step = json.loads((base / name).read_text())["options"]["step"]["init"]
+        assert step["data"]["slicer_api"] == SLICER_LABEL
+        assert step["data_description"] == {"slicer_api": SLICER_HELP}

@@ -31,7 +31,14 @@
   "options": {
     "step": {
       "init": {
-        "data": { "camera_source": "Camera source", "door_sensor": "Door sensor" }
+        "data": {
+          "camera_source": "Camera source",
+          "door_sensor": "Door sensor",
+          "slicer_api": "Allow slicer uploads"
+        },
+        "data_description": {
+          "slicer_api": "Lets a slicer such as OrcaSlicer send files to this printer through Home Assistant."
+        }
       }
     }
   },

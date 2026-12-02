@@ -16,6 +16,7 @@ from test_print_actions import (  # noqa: F401  (env and quick_start are fixture
 )
 
 from custom_components.anycubic import actions as octo_actions, octoprint as octo
+from custom_components.anycubic.const import CONF_SLICER_API
 
 BASE = octo.URL_BASE
 
@@ -37,7 +38,21 @@ async def api(hass, hass_client_no_auth, hass_admin_user, env):
     token = hass.auth.async_create_access_token(refresh)
     client = await hass_client_no_auth()
     env.client, env.key = client, {"X-Api-Key": token}
+    # These tests are about the API itself: switch it on for the printer (it is off by
+    # default; the tests at the end of this file cover that).
+    _slicer_api(hass, env.entry, True)
+    await hass.async_block_till_done()
+    assert env.entry.runtime_data is env.coord
     return env
+
+
+def _slicer_api(hass, entry, on: bool) -> None:
+    """Set the entry's "Allow slicer uploads" option, keeping its other options."""
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, CONF_SLICER_API: on})
+
+
+ON = {"slicer_api": True}
 
 
 def _upload(print_=True, name="part.gcode", body=PLA_GCODE):
@@ -412,11 +427,11 @@ async def test_settings_webcam_follows_rinkhals_option(hass, hass_client_no_auth
                                                       hass_admin_user):
     from custom_components.anycubic.anycubic_local.handshake import HandshakeResult
     from custom_components.anycubic.const import CAMERA_SOURCE_RINKHALS, CONF_CAMERA_SOURCE
-    await _setup(hass)
+    await _setup(hass, options=ON)
     # Rinkhals' feed is advertised whatever the model, one with no camera of its own included.
     k2 = HandshakeResult("192.168.1.52", 9883, "u", "p", "DEVICE-ID-0003", "20021", "SER-K2",
                          model_name="Anycubic Kobra 2 Pro")
-    await _setup(hass, k2, options={CONF_CAMERA_SOURCE: CAMERA_SOURCE_RINKHALS})
+    await _setup(hass, k2, options={CONF_CAMERA_SOURCE: CAMERA_SOURCE_RINKHALS, **ON})
     client = await hass_client_no_auth()
     key = await _key(hass, hass_admin_user)
     rinkhals = (await (await client.get(f"{BASE}/SER-K2/api/settings", headers=key)).json()
@@ -513,7 +528,7 @@ async def proxied(hass, hass_client_no_auth, hass_admin_user):
     assert await async_setup_component(hass, "http", {"http": {
         "login_attempts_threshold": 1000, "use_x_forwarded_for": True,
         "trusted_proxies": ["127.0.0.1"]}})
-    entry = await _setup(hass)
+    entry = await _setup(hass, options=ON)
     with patch("homeassistant.components.http.ban.gethostbyaddr", side_effect=socket.herror):
         client = await hass_client_no_auth()
         yield SimpleNamespace(hass=hass, coord=entry.runtime_data, client=client,
@@ -1240,3 +1255,154 @@ async def test_part_headers_count_against_the_request_budget_too(api, monkeypatc
 
     assert (await _chunked_upload(api, body())).status == 413
     assert _left(tmpd) == [] and not octo._RECEIVING
+
+
+# ------------------------------------------------- "Allow slicer uploads" (off by default)
+
+OFF_TEXT = ("Slicer uploads are off for this printer. Turn on Allow slicer uploads in the "
+            "integration's Configure dialog.")
+# Every route, as (method, path, JSON body); the upload is sent as a multipart form.
+ROUTES = tuple(("get", path, None) for path in GETS) + (
+    ("post", "/api/job", {"command": "cancel"}),
+    ("post", "/api/printer/tool", {"command": "target", "targets": {"tool0": 200}}),
+    ("post", "/api/printer/bed", {"command": "target", "target": 60}),
+    ("post", "/api/files/local", None),
+)
+
+
+async def _call(client, method, url, body, headers):
+    if method == "get":
+        return await client.get(url, headers=headers)
+    if url.endswith("/api/files/local"):
+        return await client.post(url, data=_upload(), headers=headers)
+    return await client.post(url, json=body, headers=headers)
+
+
+def test_the_option_is_off_by_default():
+    from custom_components.anycubic.const import SLICER_API_DEFAULT
+    assert CONF_SLICER_API == "slicer_api" and SLICER_API_DEFAULT is False
+    assert octo.SLICER_API_OFF == OFF_TEXT
+
+
+@pytest.mark.parametrize(("method", "path", "body"), ROUTES)
+async def test_every_route_is_404_when_the_option_is_off(hass, api, hass_read_only_user,
+                                                         method, path, body):
+    api.coord.async_send_command = AsyncMock()
+    _slicer_api(hass, api.entry, False)
+    await hass.async_block_till_done()
+    read_only = await _key(hass, hass_read_only_user)
+    for key in (api.key, read_only):
+        for prefix in ("", "/SER-1", "/"):
+            resp = await _call(api.client, method, f"{BASE}{prefix}{path}", body, key)
+            assert resp.status == 404, (prefix + path, await resp.text())
+            assert (await resp.text()) == OFF_TEXT
+    api.send.assert_not_awaited()
+    api.coord.async_send_command.assert_not_awaited()
+    assert not api.coord._transport.starts()
+
+
+async def test_an_entry_saved_without_the_option_is_off(hass, hass_client_no_auth,
+                                                        hass_admin_user):
+    await _setup(hass)
+    client = await hass_client_no_auth()
+    key = await _key(hass, hass_admin_user)
+    for path in ("/api/version", "/api/job"):
+        resp = await client.get(f"{BASE}{path}", headers=key)
+        assert resp.status == 404 and (await resp.text()) == OFF_TEXT
+
+
+@pytest.mark.parametrize(("method", "path", "body"), ROUTES)
+async def test_every_route_answers_when_the_option_is_on(api, method, path, body):
+    api.coord.async_send_command = AsyncMock()
+    resp = await _call(api.client, method, f"{BASE}{path}", body, api.key)
+    # Some answer a refusal (cancel: nothing is printing); the API answered, which is
+    # what is tested.
+    assert resp.status not in (401, 403, 404), (path, await resp.text())
+    assert (await resp.text()) != OFF_TEXT
+
+
+async def test_turning_the_option_back_on_opens_the_api(hass, api):
+    _slicer_api(hass, api.entry, False)
+    assert (await api.client.get(f"{BASE}/api/job", headers=api.key)).status == 404
+    _slicer_api(hass, api.entry, True)
+    assert (await api.client.get(f"{BASE}/api/job", headers=api.key)).status == 200
+
+
+@pytest.mark.parametrize(("method", "path", "body"), ROUTES)
+async def test_the_token_is_checked_before_the_option(hass, proxied, method, path, body):
+    client = proxied.client
+    entry = proxied.coord.config_entry
+    _slicer_api(hass, entry, False)
+    for n, headers in enumerate(({}, {"X-Api-Key": "nope"}), start=1):
+        address = f"9.9.8.{n}"
+        resp = await _call(client, method, f"{BASE}{path}", body,
+                           {**headers, "X-Forwarded-For": address})
+        assert resp.status == 401, (path, await resp.text())
+        assert _failed(client, address) == 1, headers
+    good = await _call(client, method, f"{BASE}{path}", body,
+                       {**proxied.key, "X-Forwarded-For": "9.9.8.9"})
+    assert good.status == 404 and _failed(client, "9.9.8.9") == 0
+
+
+async def _two_printers(api, k3_on: bool):
+    from test_print_actions import HS_K3
+    await _setup(api.hass, HS_K3, options={CONF_SLICER_API: k3_on})
+
+
+async def test_an_off_printer_still_counts_as_a_second_printer(api):
+    await _two_printers(api, k3_on=False)
+    plain = await api.client.get(f"{BASE}/api/job", headers=api.key)
+    assert plain.status == 409, await plain.text()
+    assert "More than one printer is set up" in await plain.text()
+    off = await api.client.get(f"{BASE}/SER-K3/api/job", headers=api.key)
+    assert off.status == 404 and (await off.text()) == OFF_TEXT
+    upload = await api.client.post(f"{BASE}/SER-K3/api/files/local", data=_upload(),
+                                   headers=api.key)
+    assert upload.status == 404 and (await upload.text()) == OFF_TEXT
+    api.send.assert_not_awaited()
+    assert (await api.client.get(f"{BASE}/SER-1/api/job", headers=api.key)).status == 200
+
+
+async def test_version_and_server_with_no_selector(hass, api):
+    for path in ("/api/version", "/api/server"):
+        # One printer on: answered.
+        assert (await api.client.get(f"{BASE}{path}", headers=api.key)).status == 200
+    await _two_printers(api, k3_on=False)
+    for path in ("/api/version", "/api/server"):
+        # One of two on: answered.
+        assert (await api.client.get(f"{BASE}{path}", headers=api.key)).status == 200
+    _slicer_api(hass, api.entry, False)
+    for path in ("/api/version", "/api/server"):
+        # None on: refused.
+        resp = await api.client.get(f"{BASE}{path}", headers=api.key)
+        assert resp.status == 404 and (await resp.text()) == OFF_TEXT
+
+
+async def test_version_needs_a_loaded_printer_with_the_option_on(hass, api):
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    from custom_components.anycubic.const import DOMAIN
+    _slicer_api(hass, api.entry, False)
+    # On, but not loaded (never set up here): does not count.
+    MockConfigEntry(domain=DOMAIN, unique_id="SER-B", data={"host": "printer-b.example"},
+                    options={CONF_SLICER_API: True}).add_to_hass(hass)
+    resp = await api.client.get(f"{BASE}/api/version", headers=api.key)
+    assert resp.status == 404 and (await resp.text()) == OFF_TEXT
+
+
+async def test_version_and_server_follow_the_selected_printer(api):
+    await _two_printers(api, k3_on=False)
+    for path in ("/api/version", "/api/server"):
+        on = await api.client.get(f"{BASE}/SER-1{path}", headers=api.key)
+        assert on.status == 200, await on.text()
+        off = await api.client.get(f"{BASE}/SER-K3{path}", headers=api.key)
+        assert off.status == 404 and (await off.text()) == OFF_TEXT
+
+
+async def test_version_with_an_unknown_selector_follows_the_loaded_printers(hass, api):
+    # As before the option: /api/version names no printer of its own, so a selector that
+    # matches none is answered while any loaded printer has the API on.
+    assert (await api.client.get(f"{BASE}/nobody/api/version", headers=api.key)).status == 200
+    _slicer_api(hass, api.entry, False)
+    resp = await api.client.get(f"{BASE}/nobody/api/version", headers=api.key)
+    assert resp.status == 404 and (await resp.text()) == OFF_TEXT
