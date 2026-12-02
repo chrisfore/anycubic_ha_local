@@ -213,7 +213,23 @@ def _matching(hass: HomeAssistant, selector: str | None) -> list[ConfigEntry]:
 
 
 def _slicer_api_on(entry: ConfigEntry) -> bool:
-    return bool(entry.options.get(CONF_SLICER_API, SLICER_API_DEFAULT))
+    # Only a real True: a hand-edited value such as "false" or 1 counts as off.
+    return entry.options.get(CONF_SLICER_API, SLICER_API_DEFAULT) is True
+
+
+def _gone(coordinator: AnycubicCoordinator) -> web.Response | None:
+    """Checked again just before a request acts, after any wait (a body being read).
+
+    The option may have been turned off meanwhile, or the entry reloaded or unloaded, in
+    which case this request holds a coordinator that is no longer the printer's.
+    """
+    entry = coordinator.config_entry
+    if not _slicer_api_on(entry):
+        return _text(404, SLICER_API_OFF)
+    if (entry.state is not ConfigEntryState.LOADED
+            or getattr(entry, "runtime_data", None) is not coordinator):
+        return _text(503, "The printer connection restarted. Send it again.")
+    return None
 
 
 def _slicer_api_allowed(hass: HomeAssistant, selector: str | None, *,
@@ -514,6 +530,8 @@ class JobView(_OctoView):
             body = await request.json()
         except ValueError:
             return _text(400, "Expected a JSON body.")
+        if (gone := _gone(coordinator)) is not None:
+            return gone
         command = body.get("command") if isinstance(body, dict) else None
         action = body.get("action") if isinstance(body, dict) else None
         _, flags = state_flags(coordinator)
@@ -571,6 +589,8 @@ class HeaterView(_OctoView):
             body = await request.json()
         except ValueError:
             return _text(400, "Expected a JSON body.")
+        if (gone := _gone(coordinator)) is not None:
+            return gone
         if not isinstance(body, dict) or body.get("command") != "target":
             return _text(400, "Only the 'target' command is supported.")
         if self.heater == "tool":
@@ -666,6 +686,8 @@ class UploadView(_OctoView):
                 return _failure(err)
             if path is None:
                 return _text(400, "No file in the upload.")
+            if (gone := _gone(coordinator)) is not None:
+                return gone
             start = _is_true(fields.get("print", ""))
             started = start
             try:

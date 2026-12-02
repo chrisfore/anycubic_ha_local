@@ -590,3 +590,9 @@ def test_slicer_uploads_strings_in_both_files():
         step = json.loads((base / name).read_text())["options"]["step"]["init"]
         assert step["data"]["slicer_api"] == SLICER_LABEL
         assert step["data_description"] == {"slicer_api": SLICER_HELP}
+
+
+async def test_the_form_shows_off_for_a_stored_value_that_is_not_true(hass):
+    entry = _options_entry(hass, {"slicer_api": "true"})
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    assert flow["data_schema"]({})["slicer_api"] is False

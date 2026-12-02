@@ -1292,7 +1292,9 @@ async def test_every_route_is_404_when_the_option_is_off(hass, api, hass_read_on
     await hass.async_block_till_done()
     read_only = await _key(hass, hass_read_only_user)
     for key in (api.key, read_only):
-        for prefix in ("", "/SER-1", "/"):
+        # The gate must match a printer as _printer does: by serial or by name, in any
+        # case and with or without the dash.
+        for prefix in ("", "/SER-1", "/", "/ser1", "/mocktitle", "/Mock-Title"):
             resp = await _call(api.client, method, f"{BASE}{prefix}{path}", body, key)
             assert resp.status == 404, (prefix + path, await resp.text())
             assert (await resp.text()) == OFF_TEXT
@@ -1406,3 +1408,117 @@ async def test_version_with_an_unknown_selector_follows_the_loaded_printers(hass
     _slicer_api(hass, api.entry, False)
     resp = await api.client.get(f"{BASE}/nobody/api/version", headers=api.key)
     assert resp.status == 404 and (await resp.text()) == OFF_TEXT
+
+
+# ------------------------------------------------- security review fixes (U4 fix round)
+
+
+@pytest.mark.parametrize("value", ["true", "false", "0", "on", 1, 2, [True], {"a": 1}, None])
+async def test_only_a_real_true_turns_the_api_on(hass, api, value):
+    # Cleared first: 1 == True, so storing 1 over True would count as no change.
+    hass.config_entries.async_update_entry(api.entry, options={})
+    hass.config_entries.async_update_entry(api.entry, options={CONF_SLICER_API: value})
+    for path in ("/api/job", "/api/version"):
+        resp = await api.client.get(f"{BASE}{path}", headers=api.key)
+        assert resp.status == 404 and (await resp.text()) == OFF_TEXT, (value, path)
+    assert api.entry.options[CONF_SLICER_API] == value
+
+
+async def test_server_wide_with_a_selector_needs_every_match_on(hass, api):
+    # Two printers share one name; one of them is off.
+    await _two_printers(api, k3_on=False)
+    for path in ("/api/version", "/api/server"):
+        resp = await api.client.get(f"{BASE}/mocktitle{path}", headers=api.key)
+        assert resp.status == 404 and (await resp.text()) == OFF_TEXT, path
+
+
+async def test_an_off_printer_that_is_not_loaded_answers_the_off_text(hass, api):
+    _slicer_api(hass, api.entry, False)
+    assert await hass.config_entries.async_unload(api.entry.entry_id)
+    await hass.async_block_till_done()
+    for prefix in ("", "/SER-1"):
+        resp = await api.client.get(f"{BASE}{prefix}/api/job", headers=api.key)
+        assert resp.status == 404 and (await resp.text()) == OFF_TEXT, prefix
+
+
+async def _slow_upload(api, gate):
+    """An upload with print=true whose file stops after a few bytes until `gate` is set."""
+    import asyncio
+
+    async def body():
+        yield (b'--BB\r\nContent-Disposition: form-data; name="print"\r\n\r\ntrue'
+               b'\r\n--BB\r\nContent-Disposition: form-data; name="file"; '
+               b'filename="a.gcode"\r\n\r\n' + PLA_GCODE.encode()[:10])
+        await gate.wait()
+        yield PLA_GCODE.encode()[10:] + b"\r\n--BB--\r\n"
+
+    task = asyncio.ensure_future(api.client.post(
+        f"{BASE}/api/files/local", data=body(),
+        headers={**api.key, "Content-Type": "multipart/form-data; boundary=BB"}))
+    assert await _until(lambda: octo._RECEIVING)
+    return task
+
+
+async def _reload(hass, entry):
+    from test_print_actions import HS, Transport
+    with patch("custom_components.anycubic.do_handshake", return_value=HS), \
+         patch("custom_components.anycubic.coordinator.mqtt_mod.AnycubicMqtt", Transport):
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize("change", ["off", "off and reload", "reload", "unload"])
+async def test_an_upload_in_flight_is_refused_when_the_api_goes_away(hass, api, tmpd, change):
+    import asyncio
+    gate = asyncio.Event()
+    task = await _slow_upload(api, gate)
+    old = api.coord
+    if "off" in change:
+        _slicer_api(hass, api.entry, False)
+    if "reload" in change:
+        await _reload(hass, api.entry)
+        assert api.entry.runtime_data is not old
+    if change == "unload":
+        assert await hass.config_entries.async_unload(api.entry.entry_id)
+        await hass.async_block_till_done()
+    gate.set()
+    resp = await task
+    # The off text only when the option is off; otherwise the connection was restarted.
+    expected = (404, OFF_TEXT) if "off" in change else (
+        503, "The printer connection restarted. Send it again.")
+    assert (resp.status, await resp.text()) == expected, change
+    api.send.assert_not_awaited()
+    assert not old._transport.starts()
+    assert _left(tmpd) == [] and not octo._RECEIVING
+
+
+@pytest.fixture
+def off_while_reading(hass, monkeypatch):
+    """Turn the option off while the view reads the JSON body."""
+    # Home Assistant's own request class, which has its own json().
+    from homeassistant.components.http import HomeAssistantRequest as BaseRequest
+    real = BaseRequest.json
+    state = {}
+
+    async def json(self, *args, **kwargs):
+        _slicer_api(hass, state["entry"], False)
+        return await real(self, *args, **kwargs)
+
+    monkeypatch.setattr(BaseRequest, "json", json)
+    return state
+
+
+@pytest.mark.parametrize(("path", "body"), [
+    ("/api/job", {"command": "cancel"}),
+    ("/api/job", {"command": "pause", "action": "pause"}),
+    ("/api/printer/tool", {"command": "target", "targets": {"tool0": 200}}),
+    ("/api/printer/bed", {"command": "target", "target": 60}),
+])
+async def test_a_command_is_refused_when_the_api_goes_away_while_reading(
+        hass, api, off_while_reading, path, body):
+    api.coord.async_send_command = AsyncMock(return_value=True)
+    _printing(api)
+    off_while_reading["entry"] = api.entry
+    resp = await api.client.post(f"{BASE}{path}", json=body, headers=api.key)
+    assert resp.status == 404 and (await resp.text()) == OFF_TEXT, path
+    api.coord.async_send_command.assert_not_awaited()
