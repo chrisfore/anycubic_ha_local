@@ -12,6 +12,21 @@ account, no rooting, no custom firmware.**
 
 ⭐ **If this is useful to you, please star the repo.** It is how other Anycubic owners find it.
 
+## TL;DR
+
+1. On the printer, turn on **LAN Mode** (*Settings → Network → LAN Mode*).
+2. Install from HACS, restart Home Assistant, add the **Anycubic** integration and enter the
+   printer's IP address. See [Installation](#installation).
+3. That is it: status, camera, controls and the ACE show up on their own.
+
+Optional:
+
+- **Kobra S1 / S1 Max:** print a file from Home Assistant. See
+  [Print from Home Assistant](#print-from-home-assistant).
+- **Send from OrcaSlicer** through Home Assistant: turn on **Allow slicer uploads** in
+  **Configure**. See [Print from a slicer](#print-from-a-slicer).
+- **Running Rinkhals?** Set **Camera source** to **Rinkhals camera** in **Configure**.
+
 ## What you get
 
 - **Print from Home Assistant** *(Kobra S1 / S1 Max)*: pick a sliced file on your phone or
