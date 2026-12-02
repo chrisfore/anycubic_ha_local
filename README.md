@@ -303,22 +303,32 @@ the printer's **Device UI** setting in OrcaSlicer.
 
 ### With Rinkhals (Moonraker)
 
-Filament sync in OrcaSlicer needs its Moonraker printer agent. You can still keep this page in
-the **Device** tab:
+Rinkhals adds Moonraker to the printer. Through it, OrcaSlicer can pull your ACE filament onto
+the **Prepare** screen, and the **Device** tab can still show this page.
 
-1. In OrcaSlicer, set **Printer agent** to `Moonraker`, **Host** to `http://<printer>:7125`, and
-   leave **API key** empty.
-2. Set **Device UI** to `http://<home-assistant>:8123/api/anycubic/octoprint#key=<token>`, where
-   `<token>` is a long-lived access token of an administrator (step 2 of
-   [Set it up](#set-it-up)). If Home Assistant uses HTTPS, write the address as in step 3 there.
-   **Allow slicer uploads** must be on (step 1). The page takes the token from the address and
-   sends it only to Home Assistant, never to the printer.
+1. In OrcaSlicer, open **Preferences**. Under **Experimental Features** (turn on **Developer mode**
+   if you do not see it), tick **Use printer agents instead of print hosts**.
+2. In the printer settings (**Basic information**, Advanced mode), set **Printer Agent** to
+   **Moonraker**.
+3. In the printer's connection settings:
+
+   | Setting | Value |
+   | --- | --- |
+   | Host Type | `Moonraker` |
+   | Hostname, IP or URL | `http://<printer>:7125` |
+   | Device UI | `http://<home-assistant>:8123/api/anycubic/octoprint#key=<token>` |
+   | API Key / Password | leave empty |
+
+   `<token>` is a long-lived access token of an administrator (step 2 of [Set it up](#set-it-up)).
+   If Home Assistant uses HTTPS, write the address as in step 3 there. **Allow slicer uploads**
+   must be on (step 1). The page takes the token from the address and sends it only to Home
+   Assistant, never to the printer.
 
    Make a separate long-lived token just for this, so you can delete it on its own. The token is
    saved in OrcaSlicer's printer settings; do not paste this address into a web browser or share
    it.
-3. To pull the ACE slots into OrcaSlicer, click the sync button next to the filament list on the
-   **Prepare** screen.
+4. On the **Prepare** screen, click **Synchronize filament list** (the sync button in the
+   **Filament** header) to pull the ACE slots.
 
 Uploads then go through Moonraker, so the checks Home Assistant makes before a print (see
 [If an upload is refused](#if-an-upload-is-refused)) do not apply.
