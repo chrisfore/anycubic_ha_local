@@ -1,6 +1,8 @@
 """The OctoPrint-compatible API: authorization, state documents, upload and job control."""
 # ruff: noqa: F811  (the fixtures imported below are named again as test arguments)
+import tempfile
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -12,7 +14,7 @@ from test_print_actions import (  # noqa: F401  (env and quick_start are fixture
     quick_start,
 )
 
-from custom_components.anycubic import octoprint as octo
+from custom_components.anycubic import actions as octo_actions, octoprint as octo
 
 BASE = octo.URL_BASE
 
@@ -195,9 +197,7 @@ async def test_the_last_error_is_reported_until_the_next_job(api):
     api.coord._apply_reason(JobReason(11512, "Retraction abnormal", "stoped", False))
     api.coord._apply("info", {"state": "free", "project": None})
     job = await (await api.client.get(f"{BASE}/api/job", headers=api.key)).json()
-    assert job["state"] == "Error: Retraction abnormal" and job["error"] == "Retraction abnormal"
-    printer = await (await api.client.get(f"{BASE}/api/printer", headers=api.key)).json()
-    assert printer["state"]["flags"]["error"] is True
+    assert job["state"] == "Operational" and job["error"] == "Retraction abnormal"
     assert api.coord.last_error.code == 11512
     # A new job clears it.
     api.coord._apply("info", {"state": "busy", "project": {"state": "printing"}})
@@ -214,3 +214,476 @@ async def test_an_unconfirmed_start_is_not_an_error(api):
     assert resp.status == 201
     body = await resp.json()
     assert body["done"] is True and body["effectivePrint"] is False
+
+
+# --- hardening (unit U3) --------------------------------------------------------------------
+
+GETS = ("/api/version", "/api/server", "/api/connection", "/api/settings",
+        "/api/printerprofiles", "/api/printer", "/api/job", "/api/files")
+
+
+async def _key(hass, user) -> dict:
+    refresh = await hass.auth.async_create_refresh_token(
+        user, client_name=f"key-{user.id[:6]}", access_token_expiration=timedelta(days=1),
+        token_type="long_lived_access_token")
+    return {"X-Api-Key": hass.auth.async_create_access_token(refresh)}
+
+
+@pytest.fixture
+def tmpd(tmp_path, monkeypatch):
+    """Where the upload's temporary folder is made, so a test can see what is left."""
+    folder = tmp_path / "octo-tmp"
+    folder.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))
+    return folder
+
+
+def _left(folder) -> list[str]:
+    return sorted(p.name for p in folder.iterdir())
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    """Every file the upload opened for writing."""
+    calls = []
+    real = octo._open_for_write
+
+    def spy(path):
+        calls.append(path)
+        return real(path)
+
+    monkeypatch.setattr(octo, "_open_for_write", spy)
+    return calls
+
+
+def _form(*fields):
+    """A multipart body with the parts in the order given: (name, value) or
+    (name, value, filename)."""
+    form = FormData(quote_fields=False)
+    for name, value, *filename in fields:
+        data = value.encode() if isinstance(value, str) else value
+        if filename:
+            form.add_field(name, data, filename=filename[0],
+                           content_type="application/octet-stream")
+        else:
+            form.add_field(name, data)
+    return form
+
+
+def _printing(api):
+    api.coord._apply("info", {"state": "busy", "project": {"state": "printing"}})
+    assert not api.coord.idle
+
+
+async def _post_upload(api, data, **headers):
+    return await api.client.post(f"{BASE}/api/files/local", data=data,
+                                 headers={**api.key, **headers})
+
+
+async def test_plain_url_ignores_ignored_entries(api):
+    from homeassistant.config_entries import SOURCE_IGNORE
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    from custom_components.anycubic.const import DOMAIN
+    MockConfigEntry(domain=DOMAIN, unique_id="SER-IGNORED", source=SOURCE_IGNORE,
+                    data={}).add_to_hass(api.hass)
+    assert (await api.client.get(f"{BASE}/api/version", headers=api.key)).status == 200
+    resp = await api.client.get(f"{BASE}/api/job", headers=api.key)
+    assert resp.status == 200, await resp.text()
+
+
+async def test_busy_start_refused_before_body(api, tmpd, opened):
+    _printing(api)
+    big = b"G1 X1\n" * (5 * 1024 * 1024 // 6)
+    resp = await _post_upload(api, _form(("print", "true"), ("file", big, "big.gcode")))
+    assert resp.status == 409, await resp.text()
+    assert "busy" in (await resp.text()).lower()
+    assert opened == [], "the file was written before the refusal"
+    assert _left(tmpd) == []
+    api.send.assert_not_awaited()
+    assert not api.coord._transport.starts()
+
+
+async def test_busy_start_after_file_part_removes_file(api, tmpd, opened):
+    _printing(api)
+    resp = await _post_upload(api, _form(("file", PLA_GCODE, "part.gcode"), ("print", "true")))
+    assert resp.status == 409, await resp.text()
+    assert len(opened) == 1
+    assert _left(tmpd) == [], "the received file was left behind"
+    api.send.assert_not_awaited()
+
+
+async def test_upload_only_while_printing(api):
+    assert octo_actions.UPLOAD_WHILE_PRINTING is True
+    _printing(api)
+    resp = await _post_upload(api, _upload(False))
+    assert resp.status == 201, await resp.text()
+    body = await resp.json()
+    assert body["effectivePrint"] is False
+    api.send.assert_awaited_once()
+    assert not api.coord._transport.starts()
+    assert api.coord.last_file is not None and api.coord.last_file.name == "part.gcode"
+
+
+async def test_upload_only_while_printing_refused_when_not_allowed(api, monkeypatch, tmpd,
+                                                                    opened):
+    monkeypatch.setattr(octo_actions, "UPLOAD_WHILE_PRINTING", False)
+    _printing(api)
+    resp = await _post_upload(api, _upload(False))
+    assert resp.status == 409
+    assert (await resp.text()) == ("The printer accepts files only when it is not printing.")
+    assert opened == [] and _left(tmpd) == []
+    assert api.coord.last_guard_outcome == "printer_busy_upload"
+    api.send.assert_not_awaited()
+
+
+async def test_upload_only_outcome_is_uploaded(api):
+    resp = await _post_upload(api, _upload(False))
+    assert resp.status == 201, await resp.text()
+    assert api.coord.last_guard_outcome == "uploaded"
+    # A start is still "started".
+    resp = await _post_upload(api, _upload(True))
+    assert resp.status == 201, await resp.text()
+    assert api.coord.last_guard_outcome == "started"
+
+
+async def test_settings_webcam_follows_rinkhals_option(hass, hass_client_no_auth,
+                                                      hass_admin_user):
+    from custom_components.anycubic.anycubic_local.handshake import HandshakeResult
+    from custom_components.anycubic.const import CAMERA_SOURCE_RINKHALS, CONF_CAMERA_SOURCE
+    await _setup(hass)
+    # Rinkhals' feed is advertised whatever the model, one with no camera of its own included.
+    k2 = HandshakeResult("192.168.1.52", 9883, "u", "p", "DEVICE-ID-0003", "20021", "SER-K2",
+                         model_name="Anycubic Kobra 2 Pro")
+    await _setup(hass, k2, options={CONF_CAMERA_SOURCE: CAMERA_SOURCE_RINKHALS})
+    client = await hass_client_no_auth()
+    key = await _key(hass, hass_admin_user)
+    rinkhals = (await (await client.get(f"{BASE}/SER-K2/api/settings", headers=key)).json()
+                )["webcam"]
+    assert rinkhals["webcamEnabled"] is True
+    assert rinkhals["streamUrl"] == "http://printer.example:8080/?action=stream"
+    assert rinkhals["snapshotUrl"] == "http://printer.example:8080/?action=snapshot"
+    stock = (await (await client.get(f"{BASE}/SER-1/api/settings", headers=key)).json()
+             )["webcam"]
+    assert stock["streamUrl"] == "http://printer.example:18088/flv"
+    assert stock["snapshotUrl"] == ""
+
+
+async def test_state_after_fault_is_operational(api):
+    from custom_components.anycubic.anycubic_local.models import JobReason
+    api.coord._apply("info", {"state": "busy", "project": {"state": "printing"}})
+    api.coord._apply_reason(JobReason(11512, "Retraction abnormal", "stoped", False))
+    api.coord._apply("info", {"state": "free", "project": None})
+    assert api.coord.last_error is not None
+    printer = await (await api.client.get(f"{BASE}/api/printer", headers=api.key)).json()
+    state = printer["state"]
+    assert state["text"] == "Operational"
+    assert state["flags"]["error"] is False and state["flags"]["closedOrError"] is False
+    assert state["flags"]["operational"] is True and state["flags"]["ready"] is True
+    assert "error" not in printer
+    job = await (await api.client.get(f"{BASE}/api/job", headers=api.key)).json()
+    assert job["state"] == "Operational" and job["error"] == "Retraction abnormal"
+    connection = await (await api.client.get(f"{BASE}/api/connection", headers=api.key)).json()
+    assert connection["current"]["state"] == "Operational"
+
+
+async def test_state_of_a_fault_pause_is_paused(api):
+    from custom_components.anycubic.anycubic_local.models import JobReason
+    api.coord._apply("info", {"state": "busy", "project": {"state": "printing"}})
+    api.coord._apply_reason(JobReason(10901, "Filament runout", "paused", False))
+    api.coord._apply("info", {"state": "busy", "project": {"state": "paused"}})
+    printer = await (await api.client.get(f"{BASE}/api/printer", headers=api.key)).json()
+    assert printer["state"]["text"] == "Paused"
+    assert printer["state"]["flags"]["paused"] is True
+    assert printer["state"]["flags"]["error"] is False
+    job = await (await api.client.get(f"{BASE}/api/job", headers=api.key)).json()
+    assert job["state"] == "Paused" and job["error"] == "Filament runout"
+
+
+# F2: the webcam block (the printer's address, a camera session token) is for admins only.
+async def test_settings_webcam_only_for_admin(hass, api, hass_read_only_user):
+    key = await _key(hass, hass_read_only_user)
+    resp = await api.client.get(f"{BASE}/api/settings", headers=key)
+    assert resp.status == 200
+    body = await resp.json()
+    assert body["webcam"] == {"webcamEnabled": False}
+    assert "printer.example" not in await resp.text()
+    admin = await (await api.client.get(f"{BASE}/api/settings", headers=api.key)).json()
+    assert admin["webcam"]["webcamEnabled"] is True
+
+
+# F3: each security check has a test that goes red without it.
+async def test_job_post_requires_admin(hass, api, hass_read_only_user):
+    api.coord.async_send_command = AsyncMock()
+    _printing(api)
+    key = await _key(hass, hass_read_only_user)
+    for body in ({"command": "cancel"}, {"command": "pause", "action": "pause"},
+                 {"command": "start"}):
+        resp = await api.client.post(f"{BASE}/api/job", json=body, headers=key)
+        assert resp.status == 403, body
+    api.coord.async_send_command.assert_not_awaited()
+
+
+async def test_heater_post_requires_admin(hass, api, hass_read_only_user):
+    api.coord.async_send_command = AsyncMock()
+    key = await _key(hass, hass_read_only_user)
+    tool = await api.client.post(f"{BASE}/api/printer/tool", headers=key,
+                                 json={"command": "target", "targets": {"tool0": 200}})
+    bed = await api.client.post(f"{BASE}/api/printer/bed", headers=key,
+                                json={"command": "target", "target": 60})
+    assert tool.status == bed.status == 403
+    api.coord.async_send_command.assert_not_awaited()
+
+
+@pytest.mark.parametrize("path", GETS)
+async def test_every_get_view_needs_a_token(api, path):
+    for prefix in ("", "/SER-1"):
+        assert (await api.client.get(f"{BASE}{prefix}{path}")).status == 401, prefix + path
+        bad = await api.client.get(f"{BASE}{prefix}{path}", headers={"X-Api-Key": "nope"})
+        assert bad.status == 401, prefix + path
+
+
+@pytest.fixture
+async def proxied(hass, hass_client_no_auth, hass_admin_user):
+    """A client whose address a test can set (X-Forwarded-For), with failed logins counted."""
+    import socket
+
+    from homeassistant.setup import async_setup_component
+    assert await async_setup_component(hass, "http", {"http": {
+        "login_attempts_threshold": 1000, "use_x_forwarded_for": True,
+        "trusted_proxies": ["127.0.0.1"]}})
+    entry = await _setup(hass)
+    with patch("homeassistant.components.http.ban.gethostbyaddr", side_effect=socket.herror):
+        client = await hass_client_no_auth()
+        yield SimpleNamespace(hass=hass, coord=entry.runtime_data, client=client,
+                              key=await _key(hass, hass_admin_user))
+
+
+def _failed(client, address: str) -> int:
+    from homeassistant.components.http.ban import KEY_FAILED_LOGIN_ATTEMPTS
+    return {str(k): v for k, v in client.app[KEY_FAILED_LOGIN_ATTEMPTS].items()
+            }.get(address, 0)
+
+
+async def test_local_only_user_refused_from_a_remote_address(hass, proxied):
+    from homeassistant.auth.const import GROUP_ID_ADMIN
+    user = await hass.auth.async_create_user("local admin", group_ids=[GROUP_ID_ADMIN],
+                                             local_only=True)
+    key = await _key(hass, user)
+    client = proxied.client
+    assert (await client.get(f"{BASE}/api/job", headers=key)).status == 200
+    for address in ("8.8.8.8", "2001:db8::1"):
+        remote = {**key, "X-Forwarded-For": address}
+        assert (await client.get(f"{BASE}/api/job", headers=remote)).status == 401
+        assert (await client.post(f"{BASE}/api/job", json={"command": "cancel"},
+                                  headers=remote)).status == 401
+
+
+async def test_a_refused_key_counts_as_a_failed_login(hass, proxied, hass_read_only_user):
+    client = proxied.client
+    for n, headers in enumerate(({}, {"X-Api-Key": "nope"},
+                                 {"Authorization": "Bearer nope"}), start=1):
+        address = f"9.9.9.{n}"
+        resp = await client.get(f"{BASE}/api/job",
+                                headers={**headers, "X-Forwarded-For": address})
+        assert resp.status == 401
+        assert _failed(client, address) == 1, headers
+    # A good token refused for its rights is not a failed login.
+    key = await _key(hass, hass_read_only_user)
+    resp = await client.post(f"{BASE}/api/job", json={"command": "cancel"},
+                             headers={**key, "X-Forwarded-For": "9.9.9.9"})
+    assert resp.status == 403 and _failed(client, "9.9.9.9") == 0
+
+
+def _chunked_multipart(boundary: str, parts):
+    """An async body (no Content-Length): parts are (headers, iterable of byte chunks)."""
+    async def body():
+        for disposition, chunks in parts:
+            yield f"--{boundary}\r\nContent-Disposition: form-data; {disposition}\r\n\r\n".encode()
+            for chunk in chunks:
+                yield chunk
+            yield b"\r\n"
+        yield f"--{boundary}--\r\n".encode()
+    return body()
+
+
+async def test_upload_file_size_cap_while_streaming(api, monkeypatch, tmpd):
+    monkeypatch.setattr(octo, "MAX_FILE_BYTES", 5000)
+    boundary = "XXBOUNDXX"
+    body = _chunked_multipart(boundary, [
+        ('name="file"; filename="a.gcode"', [b"G1 X1\n" * 100] * 40)])
+    resp = await _post_upload(api, body,
+                              **{"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    assert resp.status == 413
+    assert _left(tmpd) == []
+    api.send.assert_not_awaited()
+
+
+async def test_upload_content_length_cap(api, monkeypatch, tmpd, opened):
+    monkeypatch.setattr(octo, "MAX_FILE_BYTES", 1000)
+    big = b"G1 X1\n" * (1100 * 1024 // 6)
+    resp = await _post_upload(api, _form(("file", big, "big.gcode"), ("print", "false")))
+    assert resp.status == 413
+    assert opened == [], "the body was read although its declared size is over the cap"
+    api.send.assert_not_awaited()
+
+
+async def test_upload_total_bytes_capped(api, monkeypatch, tmpd):
+    """Every byte of the request counts, not only the file's (F4)."""
+    monkeypatch.setattr(octo, "MAX_FILE_BYTES", 5000)
+    boundary = "XXBOUNDXX"
+    junk = [(f'name="junk{i}"', [b"A" * 65536] * 8) for i in range(3)]
+    body = _chunked_multipart(boundary, [
+        *junk, ('name="file"; filename="a.gcode"', [PLA_GCODE.encode()]),
+        ('name="print"', [b"false"])])
+    resp = await _post_upload(api, body,
+                              **{"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    assert resp.status == 413, await resp.text()
+    assert _left(tmpd) == []
+    api.send.assert_not_awaited()
+
+
+async def test_upload_part_count_cap(api, tmpd):
+    fields = [(f"x{i}", "1") for i in range(17)]
+    resp = await _post_upload(api, _form(*fields, ("file", PLA_GCODE, "a.gcode")))
+    assert resp.status == 400
+    assert _left(tmpd) == []
+    api.send.assert_not_awaited()
+
+
+async def test_upload_field_size_cap(api, tmpd):
+    resp = await _post_upload(api, _form(("file", PLA_GCODE, "a.gcode"), ("print", "t" * 5000)))
+    assert resp.status == 400
+    assert "too large" in (await resp.text())
+    assert _left(tmpd) == []
+    api.send.assert_not_awaited()
+
+
+async def test_upload_two_files_refused(api, tmpd):
+    resp = await _post_upload(api, _form(("file", PLA_GCODE, "a.gcode"),
+                                         ("file", PLA_GCODE, "b.gcode")))
+    assert resp.status == 400
+    assert _left(tmpd) == []
+    api.send.assert_not_awaited()
+
+
+async def test_upload_hidden_name_refused(api, tmpd, opened):
+    for name in (".hidden.gcode", "dir/.hidden.gcode", " .gcode"):
+        resp = await _post_upload(api, _form(("file", PLA_GCODE, name), ("print", "false")))
+        assert resp.status == 400, name
+    assert opened == [] and _left(tmpd) == []
+    api.send.assert_not_awaited()
+
+
+async def test_upload_temp_dir_removed(api, tmpd):
+    # After a success,
+    assert (await _post_upload(api, _upload(False))).status == 201
+    assert _left(tmpd) == []
+    # after the printer refused it,
+    from homeassistant.exceptions import HomeAssistantError
+    with patch.object(octo, "async_print_path", AsyncMock(side_effect=HomeAssistantError("x"))):
+        assert (await _post_upload(api, _upload())).status == 502
+    assert _left(tmpd) == []
+    # and after something unexpected.
+    with patch.object(octo, "async_print_path", AsyncMock(side_effect=RuntimeError("boom"))):
+        assert (await _post_upload(api, _upload())).status == 500
+    assert _left(tmpd) == []
+
+
+# F5: a name too long for the file system is cut, keeping its extension.
+@pytest.mark.parametrize("stem", ["A" * 300, "é" * 200])
+async def test_upload_long_name_truncated(api, tmpd, stem):
+    resp = await _post_upload(api, _form(("file", PLA_GCODE, stem + ".gcode"),
+                                         ("print", "false")))
+    assert resp.status == 201, await resp.text()
+    sent = api.send.await_args.args[2]
+    assert sent.name.endswith(".gcode")
+    assert len(sent.name.encode()) <= 255
+    assert _left(tmpd) == []
+
+
+def test_safe_name_keeps_a_double_extension():
+    name = octo._safe_name("é" * 200 + ".gcode.3mf")
+    assert name.endswith(".gcode.3mf") and len(name.encode()) <= 255
+    assert name.startswith("é")
+    assert octo._safe_name("part.gcode") == "part.gcode"
+
+
+# F6: a selector that names two printers is refused, not guessed.
+async def test_selector_matching_two_printers_refused(api):
+    from test_print_actions import HS_K3
+    await _setup(api.hass, HS_K3)
+    resp = await api.client.get(f"{BASE}/mocktitle/api/job", headers=api.key)
+    assert resp.status == 409
+    assert (await resp.text()) == "More than one printer matches 'mocktitle'."
+    assert (await api.client.get(f"{BASE}/SER-1/api/job", headers=api.key)).status == 200
+
+
+# F4b: one upload being received per printer at a time.
+async def test_one_upload_received_at_a_time(api, tmpd):
+    import asyncio
+    entered, go = asyncio.Event(), asyncio.Event()
+    real = octo._receive
+
+    calls = 0
+
+    async def slow(*args, **kwargs):
+        # Only the first upload waits; a second that got through would not hang the test.
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            entered.set()
+            await go.wait()
+        return await real(*args, **kwargs)
+
+    with patch.object(octo, "_receive", slow):
+        first = asyncio.ensure_future(_post_upload(api, _upload(False)))
+        await asyncio.wait_for(entered.wait(), 5)
+        second = await asyncio.wait_for(_post_upload(api, _upload(False)), 10)
+        assert second.status == 409
+        assert (await second.text()) == "Another upload to this printer is in progress."
+        go.set()
+        assert (await first).status == 201
+    # Released after a success, and after each kind of refusal.
+    assert (await _post_upload(api, _form(("file", PLA_GCODE, ".hidden.gcode")))).status == 400
+    from homeassistant.exceptions import HomeAssistantError
+    with patch.object(octo, "async_print_path", AsyncMock(side_effect=RuntimeError("boom"))):
+        assert (await _post_upload(api, _upload())).status == 500
+    with patch.object(octo, "async_print_path", AsyncMock(side_effect=HomeAssistantError("x"))):
+        assert (await _post_upload(api, _upload())).status == 502
+    _printing(api)
+    assert (await _post_upload(api, _form(("print", "true"),
+                                          ("file", PLA_GCODE, "a.gcode")))).status == 409
+    api.coord._apply("info", {"state": "free", "project": None})
+    api.coord.async_mark_bed_clear()
+    assert (await _post_upload(api, _upload(False))).status == 201
+    assert _left(tmpd) == []
+
+
+def test_every_refusal_text_ends_with_a_full_stop():
+    """_failure puts back the full stop Home Assistant strips, which assumes every one has one."""
+    import json
+    from pathlib import Path
+    strings = json.loads((Path(octo.__file__).parent / "strings.json").read_text())
+    assert all(v["message"].endswith(".") for v in strings["exceptions"].values())
+
+
+async def test_refusal_text_is_the_translation(api):
+    _printing(api)
+    resp = await _post_upload(api, _upload())
+    assert resp.status == 409
+    assert (await resp.text()) == "The printer is busy. Try again when the current job ends."
+
+
+@pytest.mark.parametrize("reported", [12345, ["http://x:1/a"], {"url": "x"}, b"http://x:1/a"])
+async def test_settings_webcam_ignores_a_reported_url_that_is_not_text(api, reported):
+    api.coord.video_stream_url = reported
+    api.coord.data.printer.camera_url = None
+    resp = await api.client.get(f"{BASE}/api/settings", headers=api.key)
+    assert resp.status == 200, await resp.text()
+    assert (await resp.json())["webcam"]["streamUrl"] == "http://printer.example:18088/flv"
+    # A good URL behind a bad one is still used.
+    api.coord.data.printer.camera_url = "http://192.168.1.50:18088/live/TOKEN"
+    stream = (await (await api.client.get(f"{BASE}/api/settings", headers=api.key)).json()
+              )["webcam"]["streamUrl"]
+    assert stream == "http://printer.example:18088/live/TOKEN"
