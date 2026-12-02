@@ -110,14 +110,21 @@
 (function () {
   "use strict";
   /* Every address is relative to this page's own path, so the printer named in it (if any)
-     is kept. OrcaSlicer adds its API key to each fetch the page makes. */
+     is kept. OrcaSlicer adds its API key to each fetch the page makes by replacing
+     window.fetch with a wrapper of its own. A call without the key counts as a failed login
+     in Home Assistant (and can ban this computer), so the page calls nothing until the
+     wrapper is there, and stops for good on a 401. */
+  var nativeFetch = window.fetch;
   var path = window.location.pathname;
   var base = path.charAt(path.length - 1) === "/" ? path : path + "/";
   var POLL_MS = 3000;
   var CAMERA_MS = 240000;
+  var KEY_WAIT_MS = 250;
+  var KEY_WAIT_TRIES = 20;
   var NO_KEY = "Open this page from OrcaSlicer's Device tab, with the API key set.";
   var UNREACHABLE = "Home Assistant did not answer. Trying again.";
   var FAILED = "The request did not succeed.";
+  var CAMERA_OFF = "Camera unavailable";
   var DASH = "–";
 
   function $(id) { return document.getElementById(id); }
@@ -127,8 +134,24 @@
   var inFlight = false;
   var polling = false;
   var cameraAsked = 0;
+  var cameraShown = false;
+  var stopped = false;
+  var timers = [];
 
+  /* Is OrcaSlicer's wrapper in place? Its script runs before this one when it reloads the
+     page, and could run after it, so both are checked. */
+  function keyed() {
+    var current = window.fetch;
+    if (typeof current !== "function") { return false; }
+    if (current !== nativeFetch) { return true; }
+    return Function.prototype.toString.call(current).indexOf("[native code]") < 0;
+  }
+
+  /* The only way the page reaches the API. */
   function call(rel, options) {
+    if (stopped || !keyed()) {
+      return Promise.reject(new Error("no key"));
+    }
     var init = { cache: "no-store", credentials: "same-origin" };
     if (options) {
       init.method = options.method;
@@ -140,7 +163,6 @@
 
   /* What a refusal says, as the page shows it: only our own short plain-text answers. */
   function refusal(resp) {
-    if (resp.status === 401) { return Promise.resolve(NO_KEY); }
     var plain = (resp.headers.get("Content-Type") || "").indexOf("text/plain") === 0;
     var ours = [400, 403, 404, 409].indexOf(resp.status) >= 0;
     if (!plain || !ours) { return Promise.resolve(FAILED); }
@@ -249,38 +271,8 @@
     if (t.chamber) { temperature("chamber", "Chamber", t.chamber); }
   }
 
-  function trouble(value) {
-    state = null;
-    pill("Error", "error");
-    message(value);
-    clearJob(DASH);
-    showTemperatures(null);
-    buttons();
-  }
-
-  function poll() {
-    if (polling) { return; }
-    polling = true;
-    call("api/job").then(function (resp) {
-      if (!resp.ok) { return refusal(resp).then(trouble); }
-      return resp.json().then(function (job) {
-        showJob(job);
-        return call("api/printer").then(function (printer) {
-          if (printer.ok) { return printer.json().then(showTemperatures); }
-          showTemperatures(null);
-          return null;
-        });
-      }).then(function () {
-        message("");
-        buttons();
-        if (!cameraAsked) { camera(); }
-      });
-    }).catch(function () {
-      trouble(UNREACHABLE);
-    }).then(function () { polling = false; });
-  }
-
   function noCamera(note) {
+    cameraShown = false;
     var img = $("cam");
     img.hidden = true;
     img.removeAttribute("src");
@@ -288,27 +280,73 @@
     $("camnote").hidden = false;
   }
 
+  function trouble(value) {
+    state = null;
+    pill("Error", "error");
+    message(value);
+    clearJob(DASH);
+    showTemperatures(null);
+    if (!cameraShown) { noCamera(CAMERA_OFF); }
+    buttons();
+  }
+
+  /* No key, or a key Home Assistant refused: say how to open the page, and call nothing
+     more until the page is loaded again. */
+  function stop() {
+    stopped = true;
+    while (timers.length) { window.clearInterval(timers.pop()); }
+    trouble(NO_KEY);
+    noCamera(CAMERA_OFF);
+  }
+
+  function poll() {
+    if (polling || stopped) { return; }
+    polling = true;
+    call("api/job").then(function (resp) {
+      if (resp.status === 401) { stop(); return null; }
+      if (!resp.ok) { return refusal(resp).then(trouble); }
+      return resp.json().then(function (job) {
+        showJob(job);
+        return call("api/printer").then(function (printer) {
+          if (printer.status === 401) { stop(); return null; }
+          if (printer.ok) { return printer.json().then(showTemperatures); }
+          showTemperatures(null);
+          return null;
+        });
+      }).then(function () {
+        if (stopped) { return; }
+        message("");
+        buttons();
+        if (!cameraAsked) { camera(); }
+      });
+    }).catch(function () {
+      if (!stopped) { trouble(UNREACHABLE); }
+    }).then(function () { polling = false; });
+  }
+
   function camera() {
+    if (stopped) { return; }
     cameraAsked = Date.now();
     call("api/anycubic/camera").then(function (resp) {
-      if (!resp.ok) { cameraAsked = 0; noCamera("The camera is not available."); return null; }
+      if (resp.status === 401) { stop(); return null; }
+      if (!resp.ok) { noCamera(CAMERA_OFF); return null; }
       return resp.json().then(function (doc) {
         var url = doc && doc.url;
         text("source", doc && typeof doc.source === "string" ? doc.source : "");
-        /* Only an address on this server: a path, never another host. */
-        if (typeof url !== "string" || url.charAt(0) !== "/" || url.charAt(1) === "/"
-            || url.charAt(1) === "\\") {
-          noCamera("This printer has no camera.");
+        /* Only Home Assistant's camera proxy on this server, as the API gives it. */
+        if (typeof url !== "string" || url.indexOf("/api/camera_proxy_stream/") !== 0
+            || /[\s\u0000-\u001f\u007f]/.test(url)) {
+          noCamera(CAMERA_OFF);
           return;
         }
         var img = $("cam");
         if (img.getAttribute("src") !== url) { img.src = url; }
         img.hidden = false;
         $("camnote").hidden = true;
+        cameraShown = true;
       });
     }).catch(function () {
-      cameraAsked = 0;
-      noCamera("The camera is not available.");
+      if (!stopped) { noCamera(CAMERA_OFF); }
     });
   }
 
@@ -316,18 +354,19 @@
     /* The camera's access token changes over time: ask for a new address, at most every
        ten seconds. */
     noCamera("Reconnecting the camera");
-    if (Date.now() - cameraAsked > 10000) { camera(); }
+    if (!stopped && Date.now() - cameraAsked > 10000) { camera(); }
   });
 
   function send(body) {
-    if (inFlight) { return; }
+    if (inFlight || stopped) { return; }
     inFlight = true;
     buttons();
     call("api/job", { method: "POST", body: body }).then(function (resp) {
+      if (resp.status === 401) { stop(); return null; }
       if (resp.ok) { message(""); return null; }
       return refusal(resp).then(message);
     }).catch(function () {
-      message(UNREACHABLE);
+      if (!stopped) { message(UNREACHABLE); }
     }).then(function () {
       inFlight = false;
       $("confirm").hidden = true;
@@ -349,9 +388,25 @@
     send({ command: "cancel" });
   });
 
-  poll();
-  window.setInterval(poll, POLL_MS);
-  window.setInterval(camera, CAMERA_MS);
+  function start() {
+    poll();
+    timers.push(window.setInterval(poll, POLL_MS));
+    timers.push(window.setInterval(camera, CAMERA_MS));
+  }
+
+  /* Wait for OrcaSlicer's wrapper: KEY_WAIT_TRIES checks, KEY_WAIT_MS apart. Without it,
+     no request at all. */
+  function waitForKey(then) {
+    var tries = 0;
+    (function check() {
+      if (keyed()) { then(); return; }
+      tries += 1;
+      if (tries >= KEY_WAIT_TRIES) { stop(); return; }
+      window.setTimeout(check, KEY_WAIT_MS);
+    }());
+  }
+
+  waitForKey(start);
 }());
 </script>
 </body>

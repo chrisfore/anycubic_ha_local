@@ -46,6 +46,7 @@ from urllib.parse import quote, urlsplit
 
 from aiohttp import BodyPartReader, ClientPayloadError, MultipartReader, web
 from aiohttp.http_exceptions import BadHttpMessage
+from homeassistant.auth.permissions.const import POLICY_READ
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -358,9 +359,17 @@ def printer_document(coordinator: AnycubicCoordinator) -> dict:
             "state": {"text": text, "flags": flags}}
 
 
-def _seconds(minutes) -> int | None:
-    """OctoPrint's times are in seconds; the printer reports minutes."""
-    return None if minutes is None else minutes * 60
+def _seconds(minutes) -> int | float | None:
+    """OctoPrint's times are in seconds; the printer reports minutes. Anything but a finite
+    number from 0 up (a misbehaving printer) is None."""
+    if (isinstance(minutes, bool) or not isinstance(minutes, (int, float))
+            or not math.isfinite(minutes) or minutes < 0):
+        return None
+    return minutes * 60
+
+
+def _total(elapsed, left):
+    return None if elapsed is None or left is None else elapsed + left
 
 
 def job_document(coordinator: AnycubicCoordinator) -> dict:
@@ -374,9 +383,8 @@ def job_document(coordinator: AnycubicCoordinator) -> dict:
             "file": {"name": name, "origin": "local", "display": name,
                      "size": record.size if record and record.name == name else None,
                      "date": None},
-            "estimatedPrintTime": (_seconds(printer.print_time + printer.remain_time)
-                                   if printer.print_time is not None
-                                   and printer.remain_time is not None else None),
+            "estimatedPrintTime": _total(_seconds(printer.print_time),
+                                         _seconds(printer.remain_time)),
             "averagePrintTime": None,
             "lastPrintTime": None,
             "filament": None,
@@ -743,7 +751,7 @@ class CameraView(_OctoView):
 
     async def get(self, request: web.Request, printer: str | None = None) -> web.Response:
         hass = request.app[KEY_HASS]
-        _authorize(hass, request, printer)
+        user = _authorize(hass, request, printer)
         coordinator = _printer(hass, printer)
         entry = coordinator.config_entry
         registry = er.async_get(hass)
@@ -753,6 +761,9 @@ class CameraView(_OctoView):
         state = hass.states.get(entity_id) if entity_id else None
         token = state.attributes.get("access_token") if state is not None else None
         headers = {"Cache-Control": "no-store"}
+        if entity_id and not user.permissions.check_entity(entity_id, POLICY_READ):
+            # Home Assistant itself would not show this user the camera.
+            return _text(403, "This user may not view the camera.")
         if (registered is None or registered.config_entry_id != entry.entry_id
                 or registered.disabled or not isinstance(token, str) or not token):
             return self.json({"url": None}, headers=headers)

@@ -251,3 +251,84 @@ async def test_the_refusal_text_for_a_user_who_is_not_an_administrator(hass, api
     resp = await api.client.post(f"{BASE}/api/job", json={"command": "cancel"}, headers=key)
     assert resp.status == 403
     assert await resp.text() == "Only an administrator can control the printer."
+
+
+# --- security review fixes -------------------------------------------------------------
+
+
+def test_the_page_never_calls_the_api_without_the_key():
+    """A keyless call is a failed login to Home Assistant (and can ban the PC): the page
+    waits for OrcaSlicer's fetch wrapper, and stops for good on a 401."""
+    page = octo.DEVICE_PAGE
+    # The native fetch is told apart from OrcaSlicer's wrapper, whichever loads first.
+    assert "var nativeFetch = window.fetch;" in page
+    assert "[native code]" in page
+    assert "waitForKey(start);" in page
+    assert "KEY_WAIT_TRIES = 20" in page and "KEY_WAIT_MS = 250" in page
+    # Nothing calls the API but call(), and call() refuses once stopped or with no key.
+    assert page.count("window.fetch(") == 1
+    assert "if (stopped || !keyed()) {" in page
+    # A 401 anywhere stops polling and camera refreshes for good.
+    # (the job and printer polls, the camera and the buttons)
+    assert page.count("status === 401) { stop(); return null; }") == 4
+    assert "function stop()" in page and "stopped = true;" in page
+    assert "window.clearInterval(" in page
+
+
+def test_the_page_takes_only_a_camera_proxy_address():
+    page = octo.DEVICE_PAGE
+    assert 'url.indexOf("/api/camera_proxy_stream/") !== 0' in page
+    assert "Camera unavailable" in page
+
+
+async def test_the_page_csp_closes_framing_base_and_forms(api):
+    csp = (await api.client.get(BASE)).headers["Content-Security-Policy"]
+    directives = {p.split()[0]: p.split()[1:] for p in (x.strip() for x in csp.split(";")) if p}
+    assert directives["frame-ancestors"] == ["'self'"]
+    assert directives["base-uri"] == ["'none'"]
+    assert directives["form-action"] == ["'none'"]
+
+
+async def test_the_camera_needs_read_permission_on_the_entity(hass, api):
+    user = await hass.auth.async_create_user("nobody", group_ids=[])
+    entity_id = _camera_id(hass)
+    assert not user.permissions.check_entity(entity_id, "read")
+    key = await _key(hass, user)
+    resp = await api.client.get(f"{BASE}{CAMERA}", headers=key)
+    assert resp.status == 403
+    text = await resp.text()
+    assert "camera_proxy" not in text and "token" not in text
+
+
+async def test_the_camera_of_another_entry_is_not_given(hass, api):
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    other = MockConfigEntry(domain=DOMAIN, unique_id="OTHER")
+    other.add_to_hass(hass)
+    entity_id = _camera_id(hass)
+    er.async_get(hass).async_update_entity(entity_id, config_entry_id=other.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id) is not None
+    # Two entries now: this printer by its serial number.
+    resp = await api.client.get(f"{BASE}/SER-1{CAMERA}", headers=api.key)
+    assert await resp.json() == {"url": None}
+
+
+async def test_the_camera_token_is_quoted(hass, api):
+    entity_id = _camera_id(hass)
+    camera = get_camera_from_entity_id(hass, entity_id)
+    camera.access_tokens.append("a b&c=d#e")
+    camera.async_write_ha_state()
+    url = (await (await api.client.get(f"{BASE}{CAMERA}", headers=api.key)).json())["url"]
+    assert url == f"/api/camera_proxy_stream/{entity_id}?token=a%20b%26c%3Dd%23e"
+
+
+async def test_job_times_from_a_misbehaving_printer_are_none(api):
+    api.coord._apply("info", {"state": "busy", "project": {
+        "state": "printing", "filename": "benchy.gcode", "progress": 40}})
+    printer = api.coord.data.printer
+    for elapsed, left in (("20", -5), (True, float("nan")), ([1], float("inf"))):
+        printer.print_time, printer.remain_time = elapsed, left
+        job = await (await api.client.get(f"{BASE}/api/job", headers=api.key)).json()
+        assert job["progress"]["printTime"] is None, elapsed
+        assert job["progress"]["printTimeLeft"] is None, left
+        assert job["job"]["estimatedPrintTime"] is None
