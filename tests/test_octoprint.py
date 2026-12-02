@@ -173,6 +173,8 @@ async def test_set_targets(api):
         sent.append((command, kwargs))
 
     api.coord.async_send_command = record
+    api.coord._apply("info", {"state": "free", "project": None, "temp": {
+        "target_nozzle_temp": 0, "target_hotbed_temp": 0}})
     # Idle: sent as the slicer's preheat. Running: sent as a settings update.
     tool = await api.client.post(f"{BASE}/api/printer/tool", headers=api.key,
                                  json={"command": "target", "targets": {"tool0": 200}})
@@ -180,13 +182,45 @@ async def test_set_targets(api):
     bed = await api.client.post(f"{BASE}/api/printer/bed", headers=api.key,
                                 json={"command": "target", "target": 60})
     assert tool.status == bed.status == 204
-    assert sent == [("preheat", {"nozzle_temp": 200}), ("set_bed_temp", {"value": 60})]
+    assert sent == [("preheat", {"nozzle_temp": 200, "other_bed": 0}),
+                    ("set_bed_temp", {"value": 60})]
     assert api.coord.data.printer.bed_target == 60
     for body in ({"command": "target", "target": -5}, {"command": "target", "target": 9999},
                  {"command": "target", "target": "hot"}, {"command": "offset"}):
         assert (await api.client.post(f"{BASE}/api/printer/bed", json=body, headers=api.key)
                 ).status == 400
     assert len(sent) == 2
+
+
+async def test_optimistic_write_in_one_place(api):
+    """The coordinator shows the new target; neither the number entity nor the API does it
+    on its own, and both end the same way through it."""
+    from custom_components.anycubic.definitions import PRINTER_NUMBERS
+    from custom_components.anycubic.number import AnycubicNumber
+
+    coord = api.coord
+    num = {d.key: AnycubicNumber(coord, d) for d in PRINTER_NUMBERS}
+    coord._apply("info", {"state": "free", "project": None, "temp": {
+        "target_nozzle_temp": 0, "target_hotbed_temp": 0}})
+    bed = {"command": "target", "target": 60}
+
+    # The coordinator's write left out: neither caller moves the value itself.
+    coord.async_set_heater_target = AsyncMock()
+    resp = await api.client.post(f"{BASE}/api/printer/bed", json=bed, headers=api.key)
+    assert resp.status == 204
+    await num["bed_target"].async_set_native_value(60)
+    assert coord.async_set_heater_target.await_count == 2
+    assert coord.data.printer.bed_target == 0
+
+    # Through the coordinator: both end with the value shown.
+    del coord.async_set_heater_target
+    coord._async_publish = AsyncMock()
+    resp = await api.client.post(f"{BASE}/api/printer/bed", json=bed, headers=api.key)
+    assert resp.status == 204
+    assert coord.data.printer.bed_target == 60
+    await num["nozzle_target"].async_set_native_value(200)
+    assert coord.data.printer.nozzle_target == 200
+    assert coord._async_publish.await_count == 2
 
 
 async def test_the_last_error_is_reported_until_the_next_job(api):

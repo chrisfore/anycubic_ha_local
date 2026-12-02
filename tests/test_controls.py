@@ -1,3 +1,5 @@
+import dataclasses
+import re
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -256,10 +258,91 @@ async def test_idle_heater_targets_are_sent_as_a_preheat(hass):
     from custom_components.anycubic.definitions import PRINTER_NUMBERS
     from custom_components.anycubic.number import AnycubicNumber
 
-    coord.data.printer = PrinterState(printing=False, paused=False)
+    coord.data.printer = PrinterState(printing=False, paused=False, nozzle_target=0,
+                                      bed_target=0)
     num = {d.key: AnycubicNumber(coord, d) for d in PRINTER_NUMBERS}
     await num["nozzle_target"].async_set_native_value(200)
-    coord.async_send_command.assert_awaited_with("preheat", nozzle_temp=200)
+    coord.async_send_command.assert_awaited_with("preheat", nozzle_temp=200, other_bed=0)
     await num["bed_target"].async_set_native_value(60)
-    coord.async_send_command.assert_awaited_with("preheat", bed_temp=60)
+    coord.async_send_command.assert_awaited_with("preheat", bed_temp=60, other_nozzle=200)
     assert coord.data.printer.bed_target == 60
+
+
+# Today's text for an idle write the printer would not act on. It must not change.
+IDLE_REFUSAL = ("The printer only accepts setpoint changes while a print is running. "
+                "It ignores them when idle, so this would have had no effect.")
+
+
+def _numbers(coord):
+    from custom_components.anycubic.definitions import PRINTER_NUMBERS
+    from custom_components.anycubic.number import AnycubicNumber
+    return {d.key: AnycubicNumber(coord, d) for d in PRINTER_NUMBERS}
+
+
+def _published(coord):
+    """The payloads that went out, from a mocked _async_publish(command, topic, payload)."""
+    return [call.args[2] for call in coord._async_publish.await_args_list]
+
+
+async def test_heater_write_in_starting_phase_is_job_setting(hass):
+    """Heating up before the first layer is part of the job: a settings update, not a preheat."""
+    coord = await _setup(hass)
+    coord._async_publish = AsyncMock()
+    num = _numbers(coord)
+    coord.data.printer = PrinterState(raw_state="busy", status="preheating", nozzle_target=0,
+                                      bed_target=60)
+    assert not coord.job_active  # printing and paused are both off in this phase
+
+    await num["nozzle_target"].async_set_native_value(220)
+    (payload,) = _published(coord)
+    assert (payload["type"], payload["action"]) == ("print", "update")
+    assert payload["data"]["settings"] == {"target_nozzle_temp": 220}
+    assert coord.data.printer.nozzle_target == 220
+
+
+async def test_idle_preheat_refused_on_unlisted_model(hass):
+    """Idle preheat is only for models where it was seen to work; others keep today's text."""
+    coord = await _setup(hass)
+    coord.hs = dataclasses.replace(coord.hs, model_id="20024")
+    coord._async_publish = AsyncMock()
+    num = _numbers(coord)
+    coord.data.printer = PrinterState(raw_state="free", status="idle", nozzle_target=0,
+                                      bed_target=0)
+
+    for key in ("nozzle_target", "bed_target"):
+        with pytest.raises(HomeAssistantError, match=f"^{re.escape(IDLE_REFUSAL)}$"):
+            await num[key].async_set_native_value(200)
+    coord._async_publish.assert_not_awaited()
+    assert coord.data.printer.nozzle_target == 0 and coord.data.printer.bed_target == 0
+    assert num["nozzle_target"].native_value == 0
+
+
+async def test_single_heater_preheat_refused_when_other_target_unknown(hass):
+    """Status not received yet: a bed preheat would have to guess the nozzle target. Refuse."""
+    coord = await _setup(hass)
+    coord._async_publish = AsyncMock()
+    num = _numbers(coord)
+    coord.data.printer = PrinterState(raw_state="free", status="idle", nozzle_target=None,
+                                      bed_target=0)
+
+    with pytest.raises(HomeAssistantError,
+                       match="^The printer has not reported its temperatures yet. "
+                             "Try again in a few seconds.$"):
+        await num["bed_target"].async_set_native_value(60)
+    coord._async_publish.assert_not_awaited()
+    assert coord.data.printer.bed_target == 0
+
+
+async def test_idle_preheat_zero_turns_off_named_heater_only(hass):
+    """A slicer cooling down sends 0 for the nozzle: the bed keeps its 50."""
+    coord = await _setup(hass)
+    coord._async_publish = AsyncMock()
+    num = _numbers(coord)
+    coord.data.printer = PrinterState(raw_state="free", status="idle", nozzle_target=210,
+                                      bed_target=50)
+
+    await num["nozzle_target"].async_set_native_value(0)
+    (payload,) = _published(coord)
+    assert (payload["type"], payload["action"]) == ("tempature", "set")
+    assert payload["data"] == {"type": 0, "target_hotbed_temp": 50, "target_nozzle_temp": 0}
+    assert coord.data.printer.nozzle_target == 0 and coord.data.printer.bed_target == 50

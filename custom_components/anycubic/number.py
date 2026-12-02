@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import ENCLOSED_MODELS, box_has_dryer
+from .const import ENCLOSED_MODELS, IDLE_WRITE_REFUSED, box_has_dryer
 from .coordinator import AnycubicCoordinator
 from .definitions import PRINTER_NUMBERS, AnycubicNumberEntityDescription
 from .entity import AnycubicAceEntity, AnycubicEntity, async_setup_ace_entities
@@ -45,15 +45,13 @@ class AnycubicNumber(AnycubicEntity, NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         command = self.entity_description.command
-        heater = command in ("set_nozzle_temp", "set_bed_temp")
-        if not heater and not self.coordinator.job_active:
-            raise HomeAssistantError(
-                "The printer only accepts setpoint changes while a print is running. "
-                "It ignores them when idle, so this would have had no effect.")
-        if heater:
+        if self.entity_description.attr in ("nozzle_target", "bed_target"):
+            # The coordinator picks job setting or preheat, and shows the new target itself.
             await self.coordinator.async_set_heater_target(command, int(value))
-        else:
-            await self.coordinator.async_send_command(command, value=int(value))
+            return
+        if not self.coordinator.job_active:
+            raise HomeAssistantError(IDLE_WRITE_REFUSED)
+        await self.coordinator.async_send_command(command, value=int(value))
         # Reflect immediately; the printer echoes the new target within a second. Safe now
         # that the command is only sent when the firmware will actually act on it.
         setattr(self.coordinator.data.printer, self.entity_description.attr, int(value))

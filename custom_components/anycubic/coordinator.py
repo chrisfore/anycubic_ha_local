@@ -64,6 +64,8 @@ from .const import (
     BUILTIN_ACE_MODELS,
     DEFAULT_QUERY_INTERVAL,
     DOMAIN,
+    IDLE_WRITE_REFUSED,
+    PREHEAT_MODELS,
     REPORT_GAP_BOUND,
     ace_device_model,
     ace_device_name,
@@ -624,12 +626,33 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
         await self._async_publish(command, topic, payload)
 
     async def async_set_heater_target(self, command: str, value: int) -> None:
-        """Set the nozzle or bed target: a settings update in a job, a preheat when idle."""
-        if self.job_active:
+        """Set the nozzle or bed target, and show it at once. The one place that does both,
+        for the number entities and the OctoPrint-compatible API alike.
+
+        In a job, in any phase (heating before the first layer belongs to the job), it is a
+        settings update. With no job it is the slicer's preheat, sent only to models where
+        that was seen to work, and carrying the other heater's reported target so that
+        heater is left as it is. Unknown (no report since start), the preheat is refused.
+        """
+        printer = self.data.printer
+        nozzle = command == "set_nozzle_temp"
+        if self.job_active or printer.status in JOB_PHASES:
             await self.async_send_command(command, value=value)
-            return
-        field = "nozzle_temp" if command == "set_nozzle_temp" else "bed_temp"
-        await self.async_send_command("preheat", **{field: value})
+        else:
+            if self.hs.model_id not in PREHEAT_MODELS:
+                raise HomeAssistantError(IDLE_WRITE_REFUSED)
+            other = printer.bed_target if nozzle else printer.nozzle_target
+            if other is None:
+                raise HomeAssistantError(
+                    "The printer has not reported its temperatures yet. "
+                    "Try again in a few seconds.")
+            if nozzle:
+                await self.async_send_command("preheat", nozzle_temp=value, other_bed=int(other))
+            else:
+                await self.async_send_command("preheat", bed_temp=value, other_nozzle=int(other))
+        # Reflect immediately; the printer echoes the new target within a second.
+        setattr(self.data.printer, "nozzle_target" if nozzle else "bed_target", value)
+        self.async_notify_write()
 
     async def _async_publish(self, command: str, topic: str, payload: dict) -> None:
         """Publish a built command, with one redacted debug line saying what went out."""
