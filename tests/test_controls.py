@@ -36,8 +36,9 @@ async def _setup(hass):
 
 
 def _live(coord):
-    """The printer reported just now, so a heater write is not refused as unreachable."""
-    coord._report_at = time.monotonic()
+    """The printer reported just now, an info report included, so a heater write is not
+    refused as unreachable or as not knowing the printer's state."""
+    coord._report_at = coord._info_at = time.monotonic()
 
 
 async def test_print_buttons_gated_on_state(hass):
@@ -533,3 +534,78 @@ async def test_preheat_models_are_exactly_the_proven_ones(hass):
             with pytest.raises(HomeAssistantError, match=f"^{re.escape(IDLE_REFUSAL)}$"):
                 await num["bed_target"].async_set_native_value(60)
             coord._async_publish.assert_not_awaited()
+
+
+class _RcTransport(FakeTransport):
+    """A session whose paho publish reports `ok` (the real transport returns a bool)."""
+    ok = True
+
+    def __init__(self, *a, **k):
+        self.published = []
+
+    def publish(self, t, p):
+        self.published.append((t, p))
+        return type(self).ok
+
+
+async def test_heater_write_through_the_real_publish(hass):
+    """No stubbed send: a publish the session made shows the target; one paho refused does
+    not, for any command."""
+    coord = await _setup(hass)
+    num = _numbers(coord)
+    coord._transport = transport = _RcTransport()
+    coord.data.printer = PrinterState(raw_state="free", status="idle", nozzle_target=210,
+                                      bed_target=50)
+    _live(coord)
+    _RcTransport.ok = True
+    await num["bed_target"].async_set_native_value(60)
+    assert len(transport.published) == 1 and coord.data.printer.bed_target == 60
+
+    _RcTransport.ok = False
+    with pytest.raises(HomeAssistantError) as err:
+        await num["bed_target"].async_set_native_value(70)
+    assert err.value.translation_key == "printer_not_connected"
+    assert coord.data.printer.bed_target == 60
+    assert await coord.async_send_command("pause") is False
+    _RcTransport.ok = True
+    assert await coord.async_send_command("pause") is True
+
+
+async def test_preheat_needs_a_fresh_info_report(hass):
+    """Temperatures alone keep the session reachable; only an info report says the
+    printer is free. Without a recent one, no preheat."""
+    coord = await _setup(hass)
+    num = _numbers(coord)
+    for info_at in (None, time.monotonic() - 3600):
+        _idle_s1max(coord)
+        coord._info_at = info_at
+        with pytest.raises(HomeAssistantError, match=NOT_READY):
+            await num["bed_target"].async_set_native_value(60)
+        coord._async_publish.assert_not_awaited()
+        assert coord.data.printer.bed_target == 50
+    # A job write does not depend on it.
+    _idle_s1max(coord)
+    coord.data.printer = PrinterState(raw_state="busy", status="printing", printing=True,
+                                      nozzle_target=210, bed_target=50)
+    coord._info_at = None
+    await num["bed_target"].async_set_native_value(60)
+    assert coord.data.printer.bed_target == 60
+    # The real info path keeps it fresh.
+    _idle_s1max(coord)
+    coord._info_at = None
+    coord._apply("info", {"state": "free", "project": None, "temp": {
+        "target_nozzle_temp": 210, "target_hotbed_temp": 50}})
+    await num["bed_target"].async_set_native_value(60)
+    assert coord.data.printer.bed_target == 60
+
+
+async def test_preheat_refused_while_a_print_is_being_submitted(hass):
+    coord = await _setup(hass)
+    num = _numbers(coord)
+    _idle_s1max(coord)
+    async with coord.submit_lock:
+        with pytest.raises(HomeAssistantError, match=NOT_READY):
+            await num["bed_target"].async_set_native_value(60)
+    coord._async_publish.assert_not_awaited()
+    await num["bed_target"].async_set_native_value(60)
+    assert coord.data.printer.bed_target == 60

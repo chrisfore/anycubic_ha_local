@@ -257,6 +257,9 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
         # Monotonic time of the last report. Kept apart from _last_report, which the session
         # watchdog winds forward when it reconnects: a gap must not be hidden by that.
         self._report_at: float | None = None
+        # Monotonic time of the last `info` report: the only one that says whether the
+        # printer is free. Temperatures alone keep `reachable` true without it.
+        self._info_at: float | None = None
         # One submission at a time to this printer, upload and start together.
         self.submit_lock = asyncio.Lock()
         # One heater write at a time: each reads the other heater's target (see
@@ -672,7 +675,11 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
             if job:
                 sent = await self.async_send_command(command, value=value)
             else:
-                if printer.raw_state != STATE_FREE:
+                # Free as of a recent info report, and no print of ours being submitted.
+                info_fresh = (self._info_at is not None
+                              and time.monotonic() - self._info_at <= REPORT_GAP_BOUND)
+                if (printer.raw_state != STATE_FREE or not info_fresh
+                        or self.submit_lock.locked()):
                     raise HomeAssistantError(
                         "The printer is not ready for a temperature change. "
                         "Try again in a few seconds.")
@@ -724,8 +731,10 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
             # A recovery failed while this was being built. Nothing to publish into.
             _LOGGER.debug("dropping command %s: no transport", command)
             return False
-        await self.hass.async_add_executor_job(transport.publish, topic, body)
-        return True
+        sent = await self.hass.async_add_executor_job(transport.publish, topic, body)
+        # The session returns paho's verdict. Only an explicit False is a failed send:
+        # a session that returns nothing (as the tests' stand-ins do) is taken as sent.
+        return sent is not False
 
     @callback
     def _apply(self, msg_type: str, data: dict) -> None:
@@ -741,6 +750,7 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
             self.clearing.async_on_gap()
         self._report_at = self._last_report
         if msg_type == "info":
+            self._info_at = self._report_at
             self.data.printer = parse_info(data)
             features = data.get("features")
             if isinstance(features, dict):
