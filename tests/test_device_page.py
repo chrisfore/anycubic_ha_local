@@ -1,7 +1,10 @@
 """The printer page OrcaSlicer's Device tab opens at the Host URL, and the camera endpoint it uses."""
 # ruff: noqa: F811  (the fixtures imported below are named again as test arguments)
 import re
+from ipaddress import ip_address
+from types import SimpleNamespace
 
+import pytest
 from homeassistant.components.camera.helper import get_camera_from_entity_id
 from homeassistant.helpers import entity_registry as er
 from test_octoprint import BASE, ON, _key, _slicer_api, api  # noqa: F401  (api: fixture)
@@ -277,7 +280,7 @@ def test_the_page_never_calls_the_api_without_the_key():
 
 def test_the_page_takes_only_a_camera_proxy_address():
     page = octo.DEVICE_PAGE
-    assert 'url.indexOf("/api/camera_proxy_stream/") !== 0' in page
+    assert 'url.indexOf("/api/camera_proxy_stream/") === 0' in page
     assert "Camera unavailable" in page
 
 
@@ -332,3 +335,121 @@ async def test_job_times_from_a_misbehaving_printer_are_none(api):
         assert job["progress"]["printTime"] is None, elapsed
         assert job["progress"]["printTimeLeft"] is None, left
         assert job["job"]["estimatedPrintTime"] is None
+
+
+# --- closing check fixes ---------------------------------------------------------------
+
+
+def test_the_page_waits_for_the_load_event_before_the_key():
+    """OrcaSlicer reloads the page on its loaded event, after it swaps its fetch wrapper:
+    one left from another printer must not be used before that."""
+    page = octo.DEVICE_PAGE
+    assert "SETTLE_MS = 1500" in page
+    assert 'window.addEventListener("load", settled);' in page
+    assert "window.setTimeout(function () { waitForKey(start); }, SETTLE_MS);" in page
+    assert page.count("waitForKey(start)") == 1
+
+
+def _camera_guard() -> str:
+    page = octo.DEVICE_PAGE
+    begin = page.index("  function cameraAddress(url) {")
+    return page[begin:page.index("\n  }\n", begin) + 4]
+
+
+BAD_CAMERA = ["/api/camera_proxy_stream/camera.x?token=a\tb",
+              "/api/camera_proxy_stream/camera.x?token=a\nb",
+              "/api/camera_proxy_stream/camera.x?token=a b",
+              "/api/camera_proxy_stream/camera.x?token=a b",
+              "/api/camera_proxy_stream/camera.x?token=a\u0000b",
+              "/api/camera_proxy_stream/camera.x?token=a\u007fb",
+              "/api/camera_proxy_stream/../states",
+              "/api/camera_proxy_stream/%2e%2e/states",
+              "/api/camera_proxy_stream/%2E%2e/states",
+              "/api/camera_proxy_stream/camera.x\\..\\states",
+              "/api/camera_proxy_stream/a\\b",
+              "//evil.example/api/camera_proxy_stream/x",
+              "/api/states",
+              "javascript:alert(1)",
+              "", None, 5]
+GOOD_CAMERA = ["/api/camera_proxy_stream/camera.anycubic_kobra_s1_max_camera?token=0a1b2c",
+               "/api/camera_proxy_stream/camera.x?token=a%20b%26c"]
+
+
+def test_the_camera_guard_text():
+    guard = _camera_guard()
+    assert 'url.indexOf("/api/camera_proxy_stream/") === 0' in guard
+    assert r"/[\s\u0000-\u001f\u007f]/.test(url)" in guard
+    assert 'url.indexOf("..") < 0' in guard
+    assert "/%2e/i.test(url)" in guard
+    assert 'url.indexOf("\\\\") < 0' in guard
+
+
+def test_the_camera_guard_runs(tmp_path):
+    """The page's own guard function, run by Node when it is installed."""
+    import json
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is not installed")
+    script = tmp_path / "guard.js"
+    script.write_text(_camera_guard() + "\nconst cases = " + json.dumps(
+        {"bad": BAD_CAMERA, "good": GOOD_CAMERA}) + ";\n"
+        "process.stdout.write(JSON.stringify({bad: cases.bad.map(cameraAddress),"
+        " good: cases.good.map(cameraAddress)}));\n")
+    result = json.loads(subprocess.run([node, str(script)], capture_output=True, text=True,
+                                       check=True, timeout=30).stdout)
+    assert result["bad"] == [False] * len(BAD_CAMERA), list(zip(BAD_CAMERA, result["bad"], strict=False))
+    assert result["good"] == [True] * len(GOOD_CAMERA)
+
+
+async def test_the_minute_fields_from_a_misbehaving_printer_are_none(api):
+    api.coord._apply("info", {"state": "busy", "project": {
+        "state": "printing", "filename": "benchy.gcode", "progress": 40}})
+    printer = api.coord.data.printer
+    for bad in ("20", -5, True, [1], float("nan"), float("inf")):
+        printer.print_time = printer.remain_time = bad
+        printer.current_layer = printer.total_layers = bad
+        own = (await (await api.client.get(f"{BASE}/api/job", headers=api.key)).json()
+               )["anycubic"]
+        assert own["elapsed_minutes"] is None and own["left_minutes"] is None, bad
+        assert own["layer"] is None and own["layers"] is None, bad
+
+
+@pytest.fixture
+async def counted(hass, hass_client_no_auth, hass_admin_user):
+    """Home Assistant's failed-login counting on, as with login_attempts_threshold. The
+    http setup comes before the printer's, which would set http up with no options."""
+    import socket
+    from unittest.mock import patch
+
+    from homeassistant.setup import async_setup_component
+    assert await async_setup_component(hass, "http", {"http": {
+        "login_attempts_threshold": 5, "use_x_forwarded_for": True,
+        "trusted_proxies": ["127.0.0.1"]}})
+    await _setup(hass, options=ON)
+    with patch("homeassistant.components.http.ban.gethostbyaddr", side_effect=socket.herror), \
+         patch("homeassistant.components.http.ban.IpBanManager.async_add_ban") as ban:
+        client = await hass_client_no_auth()
+        yield SimpleNamespace(client=client, ban=ban, key=await _key(hass, hass_admin_user))
+
+
+def _failed(client, address):
+    from homeassistant.components.http.ban import KEY_FAILED_LOGIN_ATTEMPTS
+    return client.app[KEY_FAILED_LOGIN_ATTEMPTS].get(ip_address(address), 0)
+
+
+async def test_a_good_key_clears_the_failed_login_count(counted):
+    pc = {"X-Forwarded-For": "192.168.1.88"}
+    other = {"X-Forwarded-For": "192.168.1.89"}
+    for headers in (pc, pc, other):
+        resp = await counted.client.get(f"{BASE}/api/job",
+                                        headers={**headers, "X-API-Key": "old-printer-key"})
+        assert resp.status == 401
+    assert _failed(counted.client, "192.168.1.88") == 2
+    resp = await counted.client.get(f"{BASE}/api/job", headers={**pc, **counted.key})
+    assert resp.status == 200
+    assert _failed(counted.client, "192.168.1.88") == 0
+    # Only that address.
+    assert _failed(counted.client, "192.168.1.89") == 1
+    assert not counted.ban.called

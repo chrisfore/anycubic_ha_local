@@ -121,6 +121,7 @@
   var CAMERA_MS = 240000;
   var KEY_WAIT_MS = 250;
   var KEY_WAIT_TRIES = 20;
+  var SETTLE_MS = 1500;
   var NO_KEY = "Open this page from OrcaSlicer's Device tab, with the API key set.";
   var UNREACHABLE = "Home Assistant did not answer. Trying again.";
   var FAILED = "The request did not succeed.";
@@ -324,6 +325,17 @@
     }).then(function () { polling = false; });
   }
 
+  /* Only Home Assistant's camera proxy on this server, as the API gives it: no other
+     path, no way out of it, and nothing a browser would drop or turn into a slash. */
+  function cameraAddress(url) {
+    return typeof url === "string"
+      && url.indexOf("/api/camera_proxy_stream/") === 0
+      && !/[\s\u0000-\u001f\u007f]/.test(url)
+      && url.indexOf("..") < 0
+      && !/%2e/i.test(url)
+      && url.indexOf("\\") < 0;
+  }
+
   function camera() {
     if (stopped) { return; }
     cameraAsked = Date.now();
@@ -333,9 +345,7 @@
       return resp.json().then(function (doc) {
         var url = doc && doc.url;
         text("source", doc && typeof doc.source === "string" ? doc.source : "");
-        /* Only Home Assistant's camera proxy on this server, as the API gives it. */
-        if (typeof url !== "string" || url.indexOf("/api/camera_proxy_stream/") !== 0
-            || /[\s\u0000-\u001f\u007f]/.test(url)) {
+        if (!cameraAddress(url)) {
           noCamera(CAMERA_OFF);
           return;
         }
@@ -406,7 +416,14 @@
     }());
   }
 
-  waitForKey(start);
+  /* OrcaSlicer swaps its wrapper and reloads the page on its loaded event; a wrapper still
+     there from another printer (with another key) must not be used before that. So the
+     wait starts a moment after the load. */
+  function settled() {
+    window.setTimeout(function () { waitForKey(start); }, SETTLE_MS);
+  }
+  if (document.readyState === "complete") { settled(); }
+  else { window.addEventListener("load", settled); }
 }());
 </script>
 </body>

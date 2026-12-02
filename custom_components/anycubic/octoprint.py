@@ -47,6 +47,7 @@ from urllib.parse import quote, urlsplit
 from aiohttp import BodyPartReader, ClientPayloadError, MultipartReader, web
 from aiohttp.http_exceptions import BadHttpMessage
 from homeassistant.auth.permissions.const import POLICY_READ
+from homeassistant.components.http.ban import process_success_login
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -200,6 +201,9 @@ def _authorize(hass: HomeAssistant, request: web.Request, selector: str | None, 
     user = refresh_token.user
     if async_user_not_allowed_do_auth(hass, user, request) is not None:
         raise web.HTTPUnauthorized(text="Access denied from this network location.")
+    # A good key clears this address's failed logins, as a login does: a stray refused
+    # call (OrcaSlicer switching between printers with other keys) never adds up to a ban.
+    process_success_login(request)
     if not _slicer_api_allowed(hass, selector, server_wide=server_wide):
         raise web.HTTPNotFound(text=SLICER_API_OFF)
     if admin and not user.is_admin:
@@ -359,13 +363,19 @@ def printer_document(coordinator: AnycubicCoordinator) -> dict:
             "state": {"text": text, "flags": flags}}
 
 
-def _seconds(minutes) -> int | float | None:
-    """OctoPrint's times are in seconds; the printer reports minutes. Anything but a finite
-    number from 0 up (a misbehaving printer) is None."""
-    if (isinstance(minutes, bool) or not isinstance(minutes, (int, float))
-            or not math.isfinite(minutes) or minutes < 0):
+def _count(value) -> int | float | None:
+    """A number the printer reports (minutes, layers): None for anything but a finite
+    number from 0 up (a misbehaving printer)."""
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or value < 0):
         return None
-    return minutes * 60
+    return value
+
+
+def _seconds(minutes) -> int | float | None:
+    """OctoPrint's times are in seconds; the printer reports minutes."""
+    minutes = _count(minutes)
+    return None if minutes is None else minutes * 60
 
 
 def _total(elapsed, left):
@@ -400,10 +410,10 @@ def job_document(coordinator: AnycubicCoordinator) -> dict:
         # Ours, for the printer page: OctoPrint has no place for these.
         "anycubic": {
             "name": coordinator.config_entry.title,
-            "layer": printer.current_layer if active else None,
-            "layers": printer.total_layers if active else None,
-            "elapsed_minutes": printer.print_time if active else None,
-            "left_minutes": printer.remain_time if active else None,
+            "layer": _count(printer.current_layer) if active else None,
+            "layers": _count(printer.total_layers) if active else None,
+            "elapsed_minutes": _count(printer.print_time) if active else None,
+            "left_minutes": _count(printer.remain_time) if active else None,
         },
     }
     if coordinator.last_error is not None:
