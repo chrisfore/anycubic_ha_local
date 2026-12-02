@@ -323,6 +323,21 @@ def _check_idle_for(coordinator: AnycubicCoordinator, start: bool) -> None:
         raise _refusal("printer_busy_upload")
 
 
+def _check_not_running(coordinator: AnycubicCoordinator, name) -> None:
+    """A file sent during a print must not land on the running job's own file.
+
+    The printer stores an archive's plate as plain G-code, so `part.3mf` and
+    `part.gcode.3mf` both become `part.gcode`; every name the file may be stored under is
+    compared, in any case.
+    """
+    running = coordinator.data.printer.filename
+    if not running:
+        return
+    running = running.replace("\\", "/").rsplit("/", 1)[-1].casefold()
+    if running in {n.casefold() for n in (name.original, name.stored, name.marked)}:
+        raise _refusal("upload_same_as_printing")
+
+
 def _check_bed(coordinator: AnycubicCoordinator) -> None:
     if coordinator.bed_needs_clearing:
         raise _refusal("bed_not_clear")
@@ -426,6 +441,8 @@ async def _async_submit_file(hass: HomeAssistant, coordinator: AnycubicCoordinat
             raise _refusal("file_missing")
         try:
             name = printer_name(path.name, cap=PRINTER_NAME_CAP, marker=PUSH_OFF_MARKER)
+            if not start and not coordinator.idle:
+                _check_not_running(coordinator, name)
             size = await hass.async_add_executor_job(_size_of, path)
             if size <= 0:
                 raise FileRefused("file_empty")

@@ -1,5 +1,6 @@
 """The OctoPrint-compatible API: authorization, state documents, upload and job control."""
 # ruff: noqa: F811  (the fixtures imported below are named again as test arguments)
+import contextlib
 import tempfile
 from datetime import timedelta
 from types import SimpleNamespace
@@ -687,3 +688,208 @@ async def test_settings_webcam_ignores_a_reported_url_that_is_not_text(api, repo
     stream = (await (await api.client.get(f"{BASE}/api/settings", headers=api.key)).json()
               )["webcam"]["streamUrl"]
     assert stream == "http://printer.example:18088/live/TOKEN"
+
+
+# --- security review fixes (U3 review) -----------------------------------------------------
+
+
+async def _raw_partial_upload(api, body_so_far: bytes, declared: int):
+    """Open a raw connection, send the head and part of the body, and keep it open."""
+    import asyncio
+    server = api.client.server
+    reader, writer = await asyncio.open_connection(server.host, server.port)
+    head = (f"POST {BASE}/api/files/local HTTP/1.1\r\nHost: x\r\n"
+            f"X-Api-Key: {api.key['X-Api-Key']}\r\n"
+            "Content-Type: multipart/form-data; boundary=BB\r\n"
+            f"Content-Length: {declared}\r\n\r\n")
+    writer.write(head.encode() + body_so_far)
+    await writer.drain()
+    return reader, writer
+
+
+async def test_a_silent_upload_is_ended_and_frees_the_slot(api, tmpd, monkeypatch):
+    import asyncio
+    monkeypatch.setattr(octo, "RECEIVE_IDLE_TIMEOUT", 0.3)
+    part = (b"--BB\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.gcode\"\r\n\r\n"
+            + b"G1 X1\n" * 100)
+    reader, writer = await _raw_partial_upload(api, part, declared=1_000_000)
+    try:
+        answer = await asyncio.wait_for(reader.read(4096), 10)
+    finally:
+        writer.close()
+    assert answer.startswith(b"HTTP/1.1 408"), answer[:80]
+    assert b"The upload stopped sending data." in answer
+    assert not octo._RECEIVING
+    assert _left(tmpd) == []
+    assert (await _post_upload(api, _upload(False))).status == 201
+
+
+@pytest.mark.parametrize("upload_name", ["part.gcode", "part.3mf", "part.gcode.3mf",
+                                         "PART.gcode"])
+async def test_upload_only_under_the_running_jobs_name_refused(api, tmpd, upload_name):
+    api.coord._apply("info", {"state": "busy", "project": {
+        "state": "printing", "filename": "part.gcode", "progress": 40}})
+    resp = await _post_upload(api, _form(("file", PLA_GCODE, upload_name), ("print", "false")))
+    assert resp.status == 409, await resp.text()
+    assert (await resp.text()) == ("That file is printing now. Give the new file another name "
+                                   "to send it during this print.")
+    assert api.coord.last_guard_outcome == "upload_same_as_printing"
+    api.send.assert_not_awaited()
+    assert _left(tmpd) == []
+    # Another name goes ahead.
+    resp = await _post_upload(api, _form(("file", PLA_GCODE, "part v2.gcode"),
+                                         ("print", "false")))
+    assert resp.status == 201, await resp.text()
+
+
+def _budget(monkeypatch, file_cap: int, extra: int) -> None:
+    monkeypatch.setattr(octo, "MAX_FILE_BYTES", file_cap)
+    monkeypatch.setattr(octo_actions, "MAX_FILE_BYTES", file_cap)
+    monkeypatch.setattr(octo, "_REQUEST_EXTRA_BYTES", extra)
+
+
+async def _chunked_upload(api, body):
+    return await _post_upload(api, body,
+                              **{"Content-Type": "multipart/form-data; boundary=BB"})
+
+
+_FILE_PART = (b"--BB\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.gcode\""
+              b"\r\n\r\n" + PLA_GCODE.encode() + b"\r\n--BB--\r\n")
+
+
+async def test_preamble_counts_against_the_budget(api, monkeypatch, tmpd):
+    _budget(monkeypatch, 5000, 1000)
+
+    async def body():
+        for _ in range(3 * 1024):
+            yield b"p" * 1022 + b"\r\n"
+        yield _FILE_PART
+
+    assert (await _chunked_upload(api, body())).status == 413
+    assert _left(tmpd) == [] and not octo._RECEIVING
+    api.send.assert_not_awaited()
+
+
+async def test_part_headers_count_against_the_budget(api, monkeypatch, tmpd):
+    _budget(monkeypatch, 5000, 1000)
+
+    async def body():
+        yield b"--BB\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.gcode\"\r\n"
+        for i in range(3 * 1024):
+            yield f"X-H{i}: ".encode() + b"h" * 1000 + b"\r\n"
+        yield b"\r\n" + PLA_GCODE.encode() + b"\r\n--BB--\r\n"
+
+    resp = await _chunked_upload(api, body())
+    assert resp.status == 413, await resp.text()
+    assert _left(tmpd) == [] and not octo._RECEIVING
+    api.send.assert_not_awaited()
+
+
+async def test_nested_multipart_counts_against_the_budget(api, monkeypatch, tmpd):
+    _budget(monkeypatch, 5000, 1000)
+
+    async def body():
+        yield (b"--BB\r\nContent-Type: multipart/mixed; boundary=NN\r\n\r\n"
+               b"--NN\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\n")
+        for _ in range(3 * 1024):
+            yield b"n" * 1024
+        yield b"\r\n--NN--\r\n\r\n" + _FILE_PART
+
+    assert (await _chunked_upload(api, body())).status == 413
+    assert _left(tmpd) == [] and not octo._RECEIVING
+    api.send.assert_not_awaited()
+
+
+def _gcode_of(size: int) -> bytes:
+    base = PLA_GCODE.encode()
+    return base + b";" + b"x" * (size - len(base) - 2) + b"\n"
+
+
+async def test_file_bytes_count_against_the_request_budget(api, monkeypatch, tmpd):
+    cap = len(PLA_GCODE.encode()) + 3000
+    _budget(monkeypatch, cap, 1000)
+
+    def body(file_size: int, junk: int):
+        return _chunked_multipart("BB", [
+            ('name="junk"', [b"A" * junk]),
+            ('name="file"; filename="a.gcode"', [_gcode_of(file_size)]),
+            ('name="print"', [b"false"])])
+
+    # A file at the cap with little else fits.
+    assert (await _chunked_upload(api, body(cap, 0))).status == 201
+    # Other parts over the extra fit beside a small file, the total being under the budget,
+    assert (await _chunked_upload(api, body(cap - 2000, 1100))).status == 201
+    # but not beside a file at the cap: its bytes count too.
+    assert (await _chunked_upload(api, body(cap, 1100))).status == 413
+    assert _left(tmpd) == []
+
+
+@pytest.mark.parametrize("where", ["mkdtemp", "receive", "print_path", "open"])
+async def test_slot_released_on_cancellation(api, tmpd, where, monkeypatch):
+    """A cancelled upload (the client went away) gives the slot back, wherever it stopped."""
+    import asyncio
+
+    async def cancelled(*args, **kwargs):
+        raise asyncio.CancelledError
+
+    if where == "receive":
+        monkeypatch.setattr(octo, "_receive", cancelled)
+    elif where == "print_path":
+        monkeypatch.setattr(octo, "async_print_path", cancelled)
+    elif where == "open":
+        def refuse(path):
+            raise asyncio.CancelledError
+        monkeypatch.setattr(octo, "_open_for_write", refuse)
+    else:
+        real = tempfile.mkdtemp
+
+        def make(*args, **kwargs):
+            real(*args, **kwargs)
+            raise asyncio.CancelledError
+        monkeypatch.setattr(tempfile, "mkdtemp", make)
+    with contextlib.suppress(Exception):  # the server drops the connection
+        await asyncio.wait_for(_post_upload(api, _upload(False)), 10)
+    assert not octo._RECEIVING, f"the slot was kept after a cancel at {where}"
+
+
+async def test_temp_folder_removed_when_cancelled_during_cleanup(api, tmpd, monkeypatch):
+    """A cancel that lands while the folder is being removed does not stop the removal."""
+    import asyncio
+    hass = api.hass
+    handler = None
+    real_add = hass.async_add_executor_job
+
+    async def record(*args, **kwargs):
+        nonlocal handler
+        handler = asyncio.current_task()
+
+    def add(target, *args):
+        if target is octo._remove:
+            async def later():
+                await asyncio.sleep(0.2)
+                return await real_add(target, *args)
+            job = asyncio.ensure_future(later())
+            hass.loop.call_soon(handler.cancel)
+            return job
+        return real_add(target, *args)
+
+    monkeypatch.setattr(octo, "async_print_path", record)
+    monkeypatch.setattr(hass, "async_add_executor_job", add)
+    with contextlib.suppress(Exception):
+        await asyncio.wait_for(_post_upload(api, _upload(False)), 10)
+    monkeypatch.undo()
+    for _ in range(100):
+        if not _left(tmpd):
+            break
+        await asyncio.sleep(0.02)
+    assert _left(tmpd) == [], "the cancel stopped the removal"
+    assert not octo._RECEIVING
+
+
+async def test_the_last_print_value_wins(api, tmpd):
+    _printing(api)
+    resp = await _post_upload(api, _form(("print", "false"), ("file", PLA_GCODE, "a.gcode"),
+                                         ("print", "true")))
+    assert resp.status == 409
+    assert _left(tmpd) == [] and not api.coord._transport.starts()
+    api.send.assert_not_awaited()

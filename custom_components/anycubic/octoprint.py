@@ -34,7 +34,7 @@ from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from aiohttp import BodyPartReader, ClientPayloadError, web
+from aiohttp import BodyPartReader, ClientPayloadError, MultipartReader, web
 from aiohttp.http_exceptions import BadHttpMessage
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant
@@ -88,10 +88,59 @@ _DOUBLE_SUFFIXES = (".gcode.3mf",)
 
 # The printers (entry ids) an upload is being received for: one at a time each.
 _RECEIVING: set[str] = set()
+# How long, in seconds, an upload may send nothing before it is ended. A client that goes
+# away without closing (a laptop asleep mid-upload) would otherwise hold the printer's
+# upload slot until the connection is reaped, which can take hours.
+RECEIVE_IDLE_TIMEOUT = 60.0
 
 
 class _TooLarge(Exception):
     pass
+
+
+class _Stalled(Exception):
+    pass
+
+
+class _MeteredStream:
+    """The request body as the multipart reader reads it.
+
+    Every byte read counts against one budget for the request: the preamble, each part's
+    headers, the parts the upload does not use (nested ones included) and the file. A
+    read that waits longer than RECEIVE_IDLE_TIMEOUT for data ends the upload. These are
+    the only calls aiohttp's multipart reader makes on the stream.
+    """
+
+    def __init__(self, stream, budget: int) -> None:
+        self._stream = stream
+        self._left = budget
+
+    def _charge(self, data: bytes) -> bytes:
+        self._left -= len(data)
+        if self._left < 0:
+            raise _TooLarge
+        return data
+
+    async def _within(self, read):
+        try:
+            async with asyncio.timeout(RECEIVE_IDLE_TIMEOUT):
+                return await read
+        except TimeoutError:
+            raise _Stalled from None
+
+    async def read(self, n: int = -1) -> bytes:
+        return self._charge(await self._within(self._stream.read(n)))
+
+    async def readline(self) -> bytes:
+        return self._charge(await self._within(self._stream.readline()))
+
+    def at_eof(self) -> bool:
+        return self._stream.at_eof()
+
+    def unread_data(self, data: bytes) -> None:
+        # Given back to be read again: counted again then.
+        self._left += len(data)
+        self._stream.unread_data(data)
 
 
 def _text(status: int, message: str) -> web.Response:
@@ -540,6 +589,8 @@ class UploadView(_OctoView):
                 fields, path = await _receive(hass, request, directory, on_field)
             except _TooLarge:
                 return _text(413, "The file is too large.")
+            except _Stalled:
+                return _text(408, "The upload stopped sending data.")
             except ValueError as err:
                 return _text(400, str(err))
             except (BadHttpMessage, ClientPayloadError) as err:
@@ -630,21 +681,15 @@ async def _receive(hass: HomeAssistant, request: web.Request, directory: Path,
     """Stream the multipart body: small fields into a dict, the file to disk.
 
     `on_field(name, value)` is called as each known field is read, and may raise to end
-    the upload there. Every byte read, of any part, counts against one budget for the
-    request (the file's cap and a little more).
+    the upload there. Every byte of the body counts against one budget for the request
+    (the file's cap and a little more), and a body that stops coming is ended (see
+    _MeteredStream).
     """
-    reader = await request.multipart()
+    reader = MultipartReader(request.headers, _MeteredStream(
+        request.content, MAX_FILE_BYTES + _REQUEST_EXTRA_BYTES))
     fields: dict[str, str] = {}
     saved: Path | None = None
     parts = 0
-    budget = MAX_FILE_BYTES + _REQUEST_EXTRA_BYTES
-
-    def spend(chunk: bytes) -> None:
-        nonlocal budget
-        budget -= len(chunk)
-        if budget < 0:
-            raise _TooLarge
-
     while (part := await reader.next()) is not None:
         parts += 1
         if parts > _MAX_PARTS:
@@ -659,7 +704,6 @@ async def _receive(hass: HomeAssistant, request: web.Request, directory: Path,
             size = 0
             try:
                 while chunk := await part.read_chunk(_CHUNK):
-                    spend(chunk)
                     size += len(chunk)
                     if size > MAX_FILE_BYTES:
                         raise _TooLarge
@@ -669,7 +713,6 @@ async def _receive(hass: HomeAssistant, request: web.Request, directory: Path,
         elif part.name in _ALLOWED_FIELDS:
             buffer = bytearray()
             while chunk := await part.read_chunk(_FIELD_CHUNK):
-                spend(chunk)
                 buffer.extend(chunk)
                 if len(buffer) > _MAX_FIELD_BYTES:
                     raise ValueError(f"The field '{part.name}' is too large.")
@@ -677,7 +720,6 @@ async def _receive(hass: HomeAssistant, request: web.Request, directory: Path,
             if on_field is not None:
                 on_field(part.name, fields[part.name])
         else:
-            # Read, not released: release() would read it all with no limit.
-            while chunk := await part.read_chunk(_CHUNK):
-                spend(chunk)
+            # Read through the metered stream, so it counts and can stall out.
+            await part.release()
     return fields, saved

@@ -278,8 +278,10 @@ Rinkhals feed, on any model: `http://<printer>:8080/?action=stream`, with the sn
 A refused upload is answered as early as possible. A printer that is not reporting, or one that
 another file is being sent to, is refused before the file is read; so is a busy printer asked to
 start, when the slicer sends `print` before the file (sent after it, the file is read, then
-refused and deleted). Only one upload per printer is received at a time, and a request is limited
-to 101 MB in all.
+refused and deleted). Only one upload per printer is received at a time, a request is limited
+to 101 MB in all, and an upload that sends nothing for a minute is ended. A file sent during a
+print under the running job's own name (`part.gcode`, or `part.3mf` / `part.gcode.3mf`, which
+the printer stores as `part.gcode`) is refused: give it another name.
 
 Not supported: file listing and deletion on the printer, the sliced file's plate selection,
 multi-file uploads.
