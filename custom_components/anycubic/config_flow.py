@@ -30,10 +30,12 @@ from .const import (
     CAMERA_SOURCE_RINKHALS,
     CONF_CAMERA_SOURCE,
     CONF_DOOR_SENSOR,
+    CONF_SLICER_API,
     DOMAIN,
     DOOR_SENSOR_OPTION_ENABLED,
     ENCLOSED_MODELS,
     MODEL_NAMES,
+    SLICER_API_DEFAULT,
 )
 from .setup_failure import (
     ERROR_CANNOT_CONNECT,
@@ -218,7 +220,8 @@ class AnycubicConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class AnycubicOptionsFlow(_OptionsFlowBase):
-    """The entry's "Configure" dialog: which camera the camera entity shows, and, once
+    """The entry's "Configure" dialog: which camera the camera entity shows, whether a
+    slicer may send files through Home Assistant ("Allow slicer uploads"), and, once
     DOOR_SENSOR_OPTION_ENABLED is on, which sensor watches an enclosed printer's door.
 
     Spelled so that it runs on every Home Assistant since 2024.9, like the steps above.
@@ -240,6 +243,10 @@ class AnycubicOptionsFlow(_OptionsFlowBase):
             # changing the camera on an entry that is not loaded does not lose it.
             if not door_field and CONF_DOOR_SENSOR in entry.options:
                 options[CONF_DOOR_SENSOR] = entry.options[CONF_DOOR_SENSOR]
+            # An entry from before the option, saved with it still off, is left as it
+            # was: storing the default would count as a change and reload the entry.
+            if CONF_SLICER_API not in entry.options and not options.get(CONF_SLICER_API):
+                options.pop(CONF_SLICER_API, None)
             return self.async_create_entry(title="", data=options)
         current = entry.options.get(CONF_CAMERA_SOURCE, CAMERA_SOURCE_PRINTER)
         # A choice of two, named in strings.json. Nothing is typed here: the feed's
@@ -249,6 +256,10 @@ class AnycubicOptionsFlow(_OptionsFlowBase):
                 SelectSelectorConfig(
                     options=[CAMERA_SOURCE_PRINTER, CAMERA_SOURCE_RINKHALS],
                     translation_key=CONF_CAMERA_SOURCE)),
+            # The OctoPrint-compatible API for this printer (octoprint.py): off unless
+            # turned on, so a printer never used with a slicer exposes nothing new.
+            vol.Required(CONF_SLICER_API, default=entry.options.get(
+                CONF_SLICER_API, SLICER_API_DEFAULT) is True): bool,
         }
         if door_field:
             # The door sensor push-off will read (a later phase). Any binary sensor that

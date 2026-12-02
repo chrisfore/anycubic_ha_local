@@ -114,8 +114,8 @@ async def test_the_camera_source_defaults_to_the_printer_camera(hass, feed):
     flow = await hass.config_entries.options.async_init(entry.entry_id)
     assert flow["type"] is FlowResultType.FORM and flow["step_id"] == "init"
     schema = flow["data_schema"]
-    assert schema({}) == {"camera_source": "printer"}
-    assert schema({"camera_source": "rinkhals"}) == {"camera_source": "rinkhals"}
+    assert schema({}) == {"camera_source": "printer", "slicer_api": False}
+    assert schema({"camera_source": "rinkhals"})["camera_source"] == "rinkhals"
     with pytest.raises(Exception):  # noqa: B017 - voluptuous's own error; any refusal will do
         schema({"camera_source": "http://192.0.2.9:8080/"})
     state = hass.states.get(CAMERA)
@@ -144,7 +144,7 @@ async def test_choosing_rinkhals_reloads_the_entry_into_the_other_camera(hass, f
     assert not hass.states.get(CAMERA).attributes["supported_features"] & CameraEntityFeature.STREAM
     # And the form now opens on what was chosen.
     again = await hass.config_entries.options.async_init(entry.entry_id)
-    assert again["data_schema"]({}) == {"camera_source": "rinkhals"}
+    assert again["data_schema"]({})["camera_source"] == "rinkhals"
 
 
 async def test_the_entry_has_no_update_listener(hass, feed):
@@ -171,8 +171,10 @@ async def test_the_form_strings_exist_in_both_files():
         strings = json.loads((base / name).read_text())
         step = strings["options"]["step"]["init"]
         assert step["data"] == {"camera_source": "Camera source",
-                                "door_sensor": "Door sensor"}
-        assert "description" not in step and "data_description" not in step
+                                "door_sensor": "Door sensor",
+                                "slicer_api": "Allow slicer uploads"}
+        # Only the slicer option has a line of help (see test_config_flow.py).
+        assert "description" not in step and list(step["data_description"]) == ["slicer_api"]
         assert strings["selector"]["camera_source"]["options"] == {
             "printer": "Printer camera", "rinkhals": "Rinkhals camera"}
 

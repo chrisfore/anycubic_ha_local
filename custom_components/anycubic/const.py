@@ -17,6 +17,10 @@ DEFAULT_QUERY_INTERVAL = 30  # seconds; heartbeat poll
 CONF_CAMERA_SOURCE = "camera_source"
 CAMERA_SOURCE_PRINTER = "printer"
 CAMERA_SOURCE_RINKHALS = "rinkhals"
+# "Allow slicer uploads": the OctoPrint-compatible API (octoprint.py) answers for this
+# printer only when it is on. Off unless the user turns it on.
+CONF_SLICER_API = "slicer_api"
+SLICER_API_DEFAULT = False
 MANUFACTURER = "Anycubic"
 
 # Printing from Home Assistant (the print_file and print_again actions, "Print again", "Bed
