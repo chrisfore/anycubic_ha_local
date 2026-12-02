@@ -18,6 +18,12 @@ What it answers (the OctoPrint 1.x REST API, the part slicers and dashboards use
   it is only stored, while a print runs too (``actions.UPLOAD_WHILE_PRINTING``)
 * ``POST /api/printer/tool`` and ``/api/printer/bed``: set a target (with or without a print running)
 * ``POST /api/job``: ``start`` (print the last file again), ``cancel``, ``pause``
+* ``GET  /api/anycubic/camera``: the address of the printer's camera through Home
+  Assistant's camera proxy, for the page below
+
+The host itself (``GET`` on the base path, with or without a printer) is a small printer
+page: OrcaSlicer's Device tab opens it. The page is static and needs no token; its script
+reads the routes above with the key OrcaSlicer adds to each fetch.
 
 Each printer's "Allow slicer uploads" option (off by default) turns this API on for it: while
 it is off, every route for that printer answers 404 (after the token is checked).
@@ -31,6 +37,7 @@ import asyncio
 import contextlib
 import logging
 import math
+import secrets
 import shutil
 import tempfile
 from collections.abc import Callable
@@ -42,6 +49,7 @@ from aiohttp.http_exceptions import BadHttpMessage
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.http import KEY_HASS, HomeAssistantView
 
 try:  # moved in newer Home Assistant releases
@@ -194,7 +202,7 @@ def _authorize(hass: HomeAssistant, request: web.Request, selector: str | None, 
     if not _slicer_api_allowed(hass, selector, server_wide=server_wide):
         raise web.HTTPNotFound(text=SLICER_API_OFF)
     if admin and not user.is_admin:
-        raise web.HTTPForbidden(text="Only an administrator may control the printer.")
+        raise web.HTTPForbidden(text="Only an administrator can control the printer.")
     return user
 
 
@@ -334,6 +342,11 @@ def printer_document(coordinator: AnycubicCoordinator) -> dict:
             "state": {"text": text, "flags": flags}}
 
 
+def _seconds(minutes) -> int | None:
+    """OctoPrint's times are in seconds; the printer reports minutes."""
+    return None if minutes is None else minutes * 60
+
+
 def job_document(coordinator: AnycubicCoordinator) -> dict:
     printer = coordinator.data.printer
     text, flags = state_flags(coordinator)
@@ -345,7 +358,7 @@ def job_document(coordinator: AnycubicCoordinator) -> dict:
             "file": {"name": name, "origin": "local", "display": name,
                      "size": record.size if record and record.name == name else None,
                      "date": None},
-            "estimatedPrintTime": (printer.print_time + printer.remain_time
+            "estimatedPrintTime": (_seconds(printer.print_time + printer.remain_time)
                                    if printer.print_time is not None
                                    and printer.remain_time is not None else None),
             "averagePrintTime": None,
@@ -356,10 +369,18 @@ def job_document(coordinator: AnycubicCoordinator) -> dict:
             "completion": float(printer.progress) if active and printer.progress is not None
             else None,
             "filepos": None,
-            "printTime": printer.print_time if active else None,
-            "printTimeLeft": printer.remain_time if active else None,
+            "printTime": _seconds(printer.print_time) if active else None,
+            "printTimeLeft": _seconds(printer.remain_time) if active else None,
         },
         "state": text,
+        # Ours, for the printer page: OctoPrint has no place for these.
+        "anycubic": {
+            "name": coordinator.config_entry.title,
+            "layer": printer.current_layer if active else None,
+            "layers": printer.total_layers if active else None,
+            "elapsed_minutes": printer.print_time if active else None,
+            "left_minutes": printer.remain_time if active else None,
+        },
     }
     if coordinator.last_error is not None:
         document["error"] = coordinator.last_error.reason
@@ -689,8 +710,71 @@ class UploadView(_OctoView):
             status_code=201, headers={"Location": resource})
 
 
+class CameraView(_OctoView):
+    """GET /api/anycubic/camera: the printer's camera through Home Assistant's camera proxy.
+
+    For any user whose token the API takes, as Home Assistant's own frontend gives a camera's
+    access token to every user. The token changes every few minutes; the page asks again.
+    """
+
+    path = "/api/anycubic/camera"
+
+    async def get(self, request: web.Request, printer: str | None = None) -> web.Response:
+        hass = request.app[KEY_HASS]
+        _authorize(hass, request, printer)
+        coordinator = _printer(hass, printer)
+        entry = coordinator.config_entry
+        registry = er.async_get(hass)
+        entity_id = registry.async_get_entity_id(
+            "camera", DOMAIN, f"{coordinator.hs.serial}_camera")
+        registered = registry.async_get(entity_id) if entity_id else None
+        state = hass.states.get(entity_id) if entity_id else None
+        token = state.attributes.get("access_token") if state is not None else None
+        headers = {"Cache-Control": "no-store"}
+        if (registered is None or registered.config_entry_id != entry.entry_id
+                or registered.disabled or not isinstance(token, str) or not token):
+            return self.json({"url": None}, headers=headers)
+        source = ("Rinkhals camera"
+                  if entry.options.get(CONF_CAMERA_SOURCE) == CAMERA_SOURCE_RINKHALS
+                  else "Printer camera")
+        url = f"/api/camera_proxy_stream/{quote(entity_id)}?token={quote(token, safe='')}"
+        return self.json({"url": url, "source": source}, headers=headers)
+
+
+# The printer page, read once. Static: it carries no printer data of its own.
+DEVICE_PAGE = (Path(__file__).parent / "device_page.html").read_text(encoding="utf-8")
+_NONCE = "__NONCE__"
+
+
+class PageView(HomeAssistantView):
+    """GET on the host itself: the printer page OrcaSlicer's Device tab shows.
+
+    No token: the Device tab loads it without the key, and adds the key only to the
+    page's own fetch calls. The page holds nothing about any printer.
+    """
+
+    requires_auth = False
+    url = URL_BASE
+    extra_urls = [f"{URL_BASE}/", f"{URL_BASE}/{{printer}}", f"{URL_BASE}/{{printer}}/"]
+    name = "api:anycubic:octoprint:page"
+
+    async def get(self, request: web.Request, printer: str | None = None) -> web.Response:
+        nonce = secrets.token_urlsafe(18)
+        policy = (f"default-src 'none'; script-src 'nonce-{nonce}'; "
+                  f"style-src 'nonce-{nonce}'; connect-src 'self'; img-src 'self'; "
+                  "media-src 'self'; base-uri 'none'; form-action 'none'; "
+                  "frame-ancestors 'self'")
+        return web.Response(
+            body=DEVICE_PAGE.replace(_NONCE, nonce).encode(),
+            headers={"Content-Type": "text/html; charset=utf-8",
+                     "Cache-Control": "no-store",
+                     "X-Content-Type-Options": "nosniff",
+                     "Referrer-Policy": "no-referrer",
+                     "Content-Security-Policy": policy})
+
+
 VIEWS = (VersionView, ServerView, ConnectionView, SettingsView, ProfilesView, PrinterView,
-         JobView, FilesView, UploadView)
+         JobView, FilesView, UploadView, CameraView, PageView)
 
 
 def async_setup_octoprint(hass: HomeAssistant) -> None:
