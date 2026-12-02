@@ -1,0 +1,142 @@
+"""A stand-in server for the printer page, for scripts/page_check.sh (Chromium headless).
+
+python device_page_stub.py <port> <request log> '<json config>'
+
+Serves custom_components/anycubic/device_page.html from this checkout with canned answers.
+The good key is "good-key": any API call without it answers 401, as Home Assistant does
+(and counts as a failed login). Each request is logged as "METHOD path key status".
+
+Config keys:
+  inject  how a fetch wrapper (OrcaSlicer's, verbatim but for the key) reaches the page:
+          none (a plain browser), early (before the page's script, as on OrcaSlicer's
+          reload), late (late_ms after load), early_bad (a wrong key), orca_flow (a keyless
+          first load, then a reload with the wrapper), stale_flow (an earlier printer's
+          wrapper on the first load, then the reload with this one's)
+  job     printing or idle
+  camera  the address the camera route gives (default: a camera proxy address)
+"""
+import json
+import sys
+from pathlib import Path
+
+from aiohttp import web
+
+PORT, LOG, CFG = int(sys.argv[1]), Path(sys.argv[2]), json.loads(sys.argv[3])
+PAGE = (Path(__file__).resolve().parents[2] / "custom_components/anycubic/device_page.html"
+        ).read_text(encoding="utf-8")
+NONCE = "c3R1Ym5vbmNlLTEyMzQ1Ng"
+CSP = (f"default-src 'none'; script-src 'nonce-{NONCE}'; style-src 'nonce-{NONCE}'; "
+       "connect-src 'self'; img-src 'self'; media-src 'self'; base-uri 'none'; "
+       "form-action 'none'; frame-ancestors 'self'")
+GOOD = "good-key"
+BASE = "/api/anycubic/octoprint"
+CAMERA = "/api/camera_proxy_stream/camera.stub?token=stub"
+FRAME = (b'<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720">'
+         b'<rect width="1280" height="720" fill="#3b4148"/>'
+         b'<circle cx="640" cy="380" r="140" fill="#596069"/></svg>')
+loads = {"count": 0}
+
+
+def orca(key: str) -> str:
+    """OrcaSlicer's PrinterWebView::SendAPIKey script, but for the key."""
+    return ("if (window.fetch) { const originalFetch = window.fetch;"
+            " window.fetch = function(input, init = {}) { init.headers = init.headers || {};"
+            f" init.headers['X-API-Key'] = '{key}'; return originalFetch(input, init); }}; }}")
+
+
+RELOAD = "window.addEventListener('load', function () { window.location.reload(); });"
+
+
+def tag(js: str) -> str:
+    return f'<script nonce="{NONCE}">{js}</script>'
+
+
+def log(request: web.Request, status: int) -> None:
+    with LOG.open("a") as out:
+        out.write(f"{request.method} {request.path} {request.headers.get('X-API-Key', '-')} "
+                  f"{status}\n")
+
+
+async def page(request: web.Request) -> web.Response:
+    loads["count"] += 1
+    first = loads["count"] == 1
+    inject = CFG.get("inject", "none")
+    head = tail = ""
+    if inject == "early":
+        head = tag(orca(GOOD))
+    elif inject == "early_bad":
+        head = tag(orca("bad-key"))
+    elif inject == "late":
+        late_ms = int(CFG.get("late_ms", 1000))
+        tail = tag("window.setTimeout(function () {" + orca(GOOD) + f"}}, {late_ms});")
+    elif inject == "orca_flow":
+        head = tag(RELOAD) if first else tag(orca(GOOD))
+    elif inject == "stale_flow":
+        head = tag(orca("old-key") + RELOAD) if first else tag(orca(GOOD))
+    html = PAGE.replace("__NONCE__", NONCE).replace("<head>", "<head>" + head, 1)
+    html = html.replace("</body>", tail + "</body>", 1)
+    log(request, 200)
+    return web.Response(text=html, content_type="text/html",
+                        headers={"Content-Security-Policy": CSP, "Cache-Control": "no-store"})
+
+
+def refused(request: web.Request) -> web.Response | None:
+    if request.headers.get("X-API-Key") != GOOD:
+        log(request, 401)
+        return web.Response(status=401,
+                            text="The API key must be a Home Assistant access token.")
+    log(request, 200)
+    return None
+
+
+async def job(request: web.Request) -> web.Response:
+    if (answer := refused(request)) is not None:
+        return answer
+    if CFG.get("job", "printing") == "printing":
+        return web.json_response({
+            "job": {"file": {"name": "bracket_v3_PLA_0.2mm.gcode",
+                             "display": "bracket_v3_PLA_0.2mm.gcode"}},
+            "progress": {"completion": 42.0, "printTime": 3120, "printTimeLeft": 4320},
+            "state": "Printing",
+            "anycubic": {"name": "Anycubic Kobra S1 Max", "layer": 61, "layers": 145,
+                         "elapsed_minutes": 52, "left_minutes": 72}})
+    return web.json_response({
+        "job": {"file": {"name": None, "display": None}}, "progress": {"completion": None},
+        "state": "Operational",
+        "anycubic": {"name": "Anycubic Kobra S1 Max", "layer": None, "layers": None,
+                     "elapsed_minutes": None, "left_minutes": None}})
+
+
+async def printer(request: web.Request) -> web.Response:
+    if (answer := refused(request)) is not None:
+        return answer
+    hot = CFG.get("job", "printing") == "printing"
+    return web.json_response({"temperature": {
+        "tool0": {"actual": 210 if hot else 24, "target": 210 if hot else 0},
+        "bed": {"actual": 60 if hot else 23, "target": 60 if hot else 0},
+        "chamber": {"actual": 34 if hot else 22, "target": 0}}})
+
+
+async def camera(request: web.Request) -> web.Response:
+    if (answer := refused(request)) is not None:
+        return answer
+    return web.json_response({"url": CFG.get("camera", CAMERA), "source": "Rinkhals camera"})
+
+
+async def anything(request: web.Request) -> web.Response:
+    """Every other path: the camera frame at the proxy address, 404 elsewhere."""
+    if request.path == CAMERA.split("?")[0]:
+        log(request, 200)
+        return web.Response(body=FRAME, content_type="image/svg+xml")
+    log(request, 404)
+    return web.Response(status=404)
+
+
+app = web.Application()
+for base in (BASE, BASE + "/{printer}"):
+    app.router.add_get(base, page)
+    app.router.add_get(base + "/api/job", job)
+    app.router.add_get(base + "/api/printer", printer)
+    app.router.add_get(base + "/api/anycubic/camera", camera)
+app.router.add_route("*", "/{tail:.*}", anything)
+web.run_app(app, host="127.0.0.1", port=PORT, print=None)

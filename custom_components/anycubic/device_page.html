@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Printer</title>
+<style nonce="__NONCE__">
+  :root {
+    --bg: #f4f5f7; --card: #ffffff; --text: #1d2329; --muted: #66707a; --line: #e3e6ea;
+    --accent: #009688; --warn: #e08a00; --stop: #d64545;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1e2124; --card: #2a2e33; --text: #e8eaed; --muted: #9aa3ad; --line: #3a3f45; }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--text); }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 16px; display: grid; gap: 16px;
+          grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); }
+  @media (max-width: 760px) { .wrap { grid-template-columns: 1fr; } }
+  header { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  header h1 { font-size: 20px; margin: 0; font-weight: 600; }
+  .pill { padding: 3px 10px; border-radius: 999px; font-size: 13px; font-weight: 600;
+          background: color-mix(in srgb, var(--pill) 18%, transparent); color: var(--pill);
+          --pill: var(--accent); }
+  .pill.paused { --pill: var(--warn); }
+  .pill.offline { --pill: var(--muted); }
+  .pill.error { --pill: var(--stop); }
+  .message { grid-column: 1 / -1; padding: 10px 14px; border-radius: 10px; font-size: 14px;
+             border: 1px solid color-mix(in srgb, var(--stop) 45%, var(--line));
+             background: color-mix(in srgb, var(--stop) 10%, var(--card)); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  .camera { padding: 0; overflow: hidden; align-self: start; }
+  .camera .frame { aspect-ratio: 16 / 9; background: #111;
+                   background-image: linear-gradient(160deg, #2b3036 0%, #15181b 100%);
+                   display: grid; place-items: center; color: #8b949e; font-size: 14px; }
+  .camera .frame img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .camera .cap { display: flex; justify-content: space-between; padding: 8px 12px; color: var(--muted);
+                 font-size: 13px; border-top: 1px solid var(--line); }
+  .label { color: var(--muted); font-size: 13px; }
+  .file { font-weight: 600; margin: 2px 0 12px; word-break: break-all; }
+  .bar { height: 10px; background: var(--line); border-radius: 5px; overflow: hidden; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); }
+  .row { display: flex; justify-content: space-between; margin-top: 8px; font-size: 14px; }
+  .temps { display: grid; grid-template-columns: repeat(auto-fit, minmax(80px, 1fr)); gap: 8px;
+           margin-top: 4px; }
+  .t { text-align: center; padding: 8px 4px; border: 1px solid var(--line); border-radius: 8px; }
+  .t b { display: block; font-size: 20px; }
+  .t span { color: var(--muted); font-size: 12px; }
+  .buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+  .buttons .ask { flex-basis: 100%; font-weight: 600; }
+  button { flex: 1; padding: 10px; font: inherit; font-weight: 600; border-radius: 8px; cursor: pointer;
+           border: 1px solid var(--line); background: var(--card); color: var(--text); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  button.stop { color: var(--stop); border-color: color-mix(in srgb, var(--stop) 45%, var(--line)); }
+  .side { display: grid; gap: 16px; align-content: start; }
+  footer { grid-column: 1 / -1; color: var(--muted); font-size: 12px; text-align: center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1 id="name">Printer</h1>
+    <span class="pill offline" id="pill">Loading</span>
+  </header>
+
+  <div class="message" id="message" role="alert" hidden></div>
+
+  <div class="card camera">
+    <div class="frame" id="frame"><span id="camnote">Loading the camera</span><img id="cam" alt="Live camera" hidden></div>
+    <div class="cap"><span>Camera</span><span id="source"></span></div>
+  </div>
+
+  <div class="side">
+    <div class="card">
+      <div class="label">File</div>
+      <div class="file" id="file">Idle</div>
+      <div class="bar"><div id="bar"></div></div>
+      <div class="row"><span><b id="percent"></b></span><span id="layer"></span></div>
+      <div class="row"><span class="label">Time left</span><span id="left">&ndash;</span></div>
+      <div class="row"><span class="label">Elapsed</span><span id="elapsed">&ndash;</span></div>
+    </div>
+
+    <div class="card">
+      <div class="label">Temperatures</div>
+      <div class="temps">
+        <div class="t"><b id="nozzle">&ndash;</b><span id="nozzle-label">Nozzle</span></div>
+        <div class="t"><b id="bed">&ndash;</b><span id="bed-label">Bed</span></div>
+        <div class="t" id="chamber-box" hidden><b id="chamber">&ndash;</b><span id="chamber-label">Chamber</span></div>
+      </div>
+    </div>
+
+    <div class="card buttons" id="controls">
+      <button type="button" id="pause" disabled>Pause</button>
+      <button type="button" class="stop" id="stop" disabled>Stop</button>
+    </div>
+
+    <div class="card buttons" id="confirm" hidden>
+      <div class="ask">Stop this print?</div>
+      <button type="button" class="stop" id="stop-yes">Stop</button>
+      <button type="button" id="stop-no">Keep printing</button>
+    </div>
+  </div>
+
+  <footer>Anycubic Local Control &middot; Home Assistant &middot; updates every few seconds</footer>
+</div>
+<script nonce="__NONCE__">
+(function () {
+  "use strict";
+  /* Every address is relative to this page's own path, so the printer named in it (if any)
+     is kept. OrcaSlicer adds its API key to each fetch the page makes by replacing
+     window.fetch with a wrapper of its own. A call without the key counts as a failed login
+     in Home Assistant (and can ban this computer), so the page calls nothing until the
+     wrapper is there, and stops for good on a 401. */
+  var nativeFetch = window.fetch;
+  var path = window.location.pathname;
+  var base = path.charAt(path.length - 1) === "/" ? path : path + "/";
+  var POLL_MS = 3000;
+  var CAMERA_MS = 240000;
+  var KEY_WAIT_MS = 250;
+  var KEY_WAIT_TRIES = 20;
+  var SETTLE_MS = 1500;
+  var NO_KEY = "Open this page from OrcaSlicer's Device tab, with the API key set.";
+  var UNREACHABLE = "Home Assistant did not answer. Trying again.";
+  var FAILED = "The request did not succeed.";
+  var CAMERA_OFF = "Camera unavailable";
+  var DASH = "–";
+
+  function $(id) { return document.getElementById(id); }
+  function text(id, value) { $(id).textContent = value; }
+
+  var state = null;
+  var inFlight = false;
+  var polling = false;
+  var cameraAsked = 0;
+  var cameraShown = false;
+  var stopped = false;
+  var timers = [];
+
+  /* Is OrcaSlicer's wrapper in place? Its script runs before this one when it reloads the
+     page, and could run after it, so both are checked. */
+  function keyed() {
+    var current = window.fetch;
+    if (typeof current !== "function") { return false; }
+    if (current !== nativeFetch) { return true; }
+    return Function.prototype.toString.call(current).indexOf("[native code]") < 0;
+  }
+
+  /* The only way the page reaches the API. */
+  function call(rel, options) {
+    if (stopped || !keyed()) {
+      return Promise.reject(new Error("no key"));
+    }
+    var init = { cache: "no-store", credentials: "same-origin" };
+    if (options) {
+      init.method = options.method;
+      init.headers = { "Content-Type": "application/json" };
+      init.body = JSON.stringify(options.body);
+    }
+    return window.fetch(base + rel, init);
+  }
+
+  /* What a refusal says, as the page shows it: only our own short plain-text answers. */
+  function refusal(resp) {
+    var plain = (resp.headers.get("Content-Type") || "").indexOf("text/plain") === 0;
+    var ours = [400, 403, 404, 409].indexOf(resp.status) >= 0;
+    if (!plain || !ours) { return Promise.resolve(FAILED); }
+    return resp.text().then(function (body) {
+      body = body.trim();
+      return body && body.length <= 300 ? body : FAILED;
+    }, function () { return FAILED; });
+  }
+
+  function message(value) {
+    var box = $("message");
+    box.textContent = value || "";
+    box.hidden = !value;
+  }
+
+  function pill(label, kind) {
+    var el = $("pill");
+    el.textContent = label;
+    el.className = "pill" + (kind ? " " + kind : "");
+  }
+
+  function minutes(value) {
+    if (typeof value !== "number" || !isFinite(value) || value < 0) { return DASH; }
+    var m = Math.round(value);
+    if (m < 60) { return m + " min"; }
+    return Math.floor(m / 60) + " h " + (m % 60) + " min";
+  }
+
+  function degrees(value) {
+    return typeof value === "number" && isFinite(value) ? Math.round(value) + "°" : DASH;
+  }
+
+  function temperature(key, label, reading) {
+    text(key, degrees(reading && reading.actual));
+    var target = reading && reading.target;
+    text(key + "-label", typeof target === "number" && target > 0
+      ? label + " · " + degrees(target) : label);
+  }
+
+  var STATES = {
+    Printing: ["Printing", ""],
+    Pausing: ["Pausing", "paused"],
+    Paused: ["Paused", "paused"],
+    Cancelling: ["Stopping", "paused"],
+    Operational: ["Idle", "offline"],
+    Offline: ["Offline", "offline"]
+  };
+
+  function buttons() {
+    var s = state;
+    var paused = s === "Paused";
+    $("pause").textContent = paused ? "Resume" : "Pause";
+    $("pause").disabled = inFlight || !(s === "Printing" || paused);
+    var canStop = s === "Printing" || paused || s === "Pausing";
+    $("stop").disabled = inFlight || !canStop;
+    $("stop-yes").disabled = inFlight;
+    $("stop-no").disabled = inFlight;
+    if (!canStop) { $("confirm").hidden = true; }
+  }
+
+  function clearJob(label) {
+    text("file", label);
+    $("bar").style.width = "0%";
+    text("percent", "");
+    text("layer", "");
+    text("left", DASH);
+    text("elapsed", DASH);
+  }
+
+  function showJob(job) {
+    var own = job.anycubic || {};
+    if (typeof own.name === "string" && own.name) {
+      text("name", own.name);
+      document.title = own.name;
+    }
+    var known = STATES[job.state] || [String(job.state || DASH), "offline"];
+    pill(known[0], known[1]);
+    state = job.state;
+    var active = ["Printing", "Pausing", "Paused", "Cancelling"].indexOf(job.state) >= 0;
+    if (!active) {
+      clearJob("Idle");
+      return;
+    }
+    var file = job.job && job.job.file && job.job.file.display;
+    text("file", typeof file === "string" && file ? file : DASH);
+    var done = job.progress && job.progress.completion;
+    if (typeof done === "number" && isFinite(done)) {
+      done = Math.max(0, Math.min(100, done));
+      $("bar").style.width = done + "%";
+      text("percent", Math.round(done) + "%");
+    } else {
+      $("bar").style.width = "0%";
+      text("percent", "");
+    }
+    text("layer", typeof own.layer === "number" && typeof own.layers === "number" && own.layers > 0
+      ? "Layer " + own.layer + " of " + own.layers : "");
+    text("left", minutes(own.left_minutes));
+    text("elapsed", minutes(own.elapsed_minutes));
+  }
+
+  function showTemperatures(doc) {
+    var t = (doc && doc.temperature) || {};
+    temperature("nozzle", "Nozzle", t.tool0);
+    temperature("bed", "Bed", t.bed);
+    $("chamber-box").hidden = !t.chamber;
+    if (t.chamber) { temperature("chamber", "Chamber", t.chamber); }
+  }
+
+  function noCamera(note) {
+    cameraShown = false;
+    var img = $("cam");
+    img.hidden = true;
+    img.removeAttribute("src");
+    text("camnote", note);
+    $("camnote").hidden = false;
+  }
+
+  function trouble(value) {
+    state = null;
+    pill("Error", "error");
+    message(value);
+    clearJob(DASH);
+    showTemperatures(null);
+    if (!cameraShown) { noCamera(CAMERA_OFF); }
+    buttons();
+  }
+
+  /* No key, or a key Home Assistant refused: say how to open the page, and call nothing
+     more until the page is loaded again. */
+  function stop() {
+    stopped = true;
+    while (timers.length) { window.clearInterval(timers.pop()); }
+    trouble(NO_KEY);
+    noCamera(CAMERA_OFF);
+  }
+
+  function poll() {
+    if (polling || stopped) { return; }
+    polling = true;
+    call("api/job").then(function (resp) {
+      if (resp.status === 401) { stop(); return null; }
+      if (!resp.ok) { return refusal(resp).then(trouble); }
+      return resp.json().then(function (job) {
+        showJob(job);
+        return call("api/printer").then(function (printer) {
+          if (printer.status === 401) { stop(); return null; }
+          if (printer.ok) { return printer.json().then(showTemperatures); }
+          showTemperatures(null);
+          return null;
+        });
+      }).then(function () {
+        if (stopped) { return; }
+        message("");
+        buttons();
+        if (!cameraAsked) { camera(); }
+      });
+    }).catch(function () {
+      if (!stopped) { trouble(UNREACHABLE); }
+    }).then(function () { polling = false; });
+  }
+
+  /* Only Home Assistant's camera proxy on this server, as the API gives it: no other
+     path, no way out of it, and nothing a browser would drop or turn into a slash. */
+  function cameraAddress(url) {
+    return typeof url === "string"
+      && url.indexOf("/api/camera_proxy_stream/") === 0
+      && !/[\s\u0000-\u001f\u007f]/.test(url)
+      && url.indexOf("..") < 0
+      && !/%2e/i.test(url)
+      && url.indexOf("\\") < 0;
+  }
+
+  function camera() {
+    if (stopped) { return; }
+    cameraAsked = Date.now();
+    call("api/anycubic/camera").then(function (resp) {
+      if (resp.status === 401) { stop(); return null; }
+      if (!resp.ok) { noCamera(CAMERA_OFF); return null; }
+      return resp.json().then(function (doc) {
+        var url = doc && doc.url;
+        text("source", doc && typeof doc.source === "string" ? doc.source : "");
+        if (!cameraAddress(url)) {
+          noCamera(CAMERA_OFF);
+          return;
+        }
+        var img = $("cam");
+        if (img.getAttribute("src") !== url) { img.src = url; }
+        img.hidden = false;
+        $("camnote").hidden = true;
+        cameraShown = true;
+      });
+    }).catch(function () {
+      if (!stopped) { noCamera(CAMERA_OFF); }
+    });
+  }
+
+  $("cam").addEventListener("error", function () {
+    /* The camera's access token changes over time: ask for a new address, at most every
+       ten seconds. */
+    noCamera("Reconnecting the camera");
+    if (!stopped && Date.now() - cameraAsked > 10000) { camera(); }
+  });
+
+  function send(body) {
+    if (inFlight || stopped) { return; }
+    inFlight = true;
+    buttons();
+    call("api/job", { method: "POST", body: body }).then(function (resp) {
+      if (resp.status === 401) { stop(); return null; }
+      if (resp.ok) { message(""); return null; }
+      return refusal(resp).then(message);
+    }).catch(function () {
+      if (!stopped) { message(UNREACHABLE); }
+    }).then(function () {
+      inFlight = false;
+      $("confirm").hidden = true;
+      buttons();
+      poll();
+    });
+  }
+
+  $("pause").addEventListener("click", function () {
+    send({ command: "pause", action: state === "Paused" ? "resume" : "pause" });
+  });
+  $("stop").addEventListener("click", function () {
+    $("confirm").hidden = false;
+  });
+  $("stop-no").addEventListener("click", function () {
+    $("confirm").hidden = true;
+  });
+  $("stop-yes").addEventListener("click", function () {
+    send({ command: "cancel" });
+  });
+
+  function start() {
+    poll();
+    timers.push(window.setInterval(poll, POLL_MS));
+    timers.push(window.setInterval(camera, CAMERA_MS));
+  }
+
+  /* Wait for OrcaSlicer's wrapper: KEY_WAIT_TRIES checks, KEY_WAIT_MS apart. Without it,
+     no request at all. */
+  function waitForKey(then) {
+    var tries = 0;
+    (function check() {
+      if (keyed()) { then(); return; }
+      tries += 1;
+      if (tries >= KEY_WAIT_TRIES) { stop(); return; }
+      window.setTimeout(check, KEY_WAIT_MS);
+    }());
+  }
+
+  /* OrcaSlicer swaps its wrapper and reloads the page on its loaded event; a wrapper still
+     there from another printer (with another key) must not be used before that. So the
+     wait starts a moment after the load. */
+  function settled() {
+    window.setTimeout(function () { waitForKey(start); }, SETTLE_MS);
+  }
+  if (document.readyState === "complete") { settled(); }
+  else { window.addEventListener("load", settled); }
+}());
+</script>
+</body>
+</html>
