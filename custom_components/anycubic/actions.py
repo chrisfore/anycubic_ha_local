@@ -9,6 +9,8 @@ Guards, in order: 1 the model may print from Home Assistant; 2 the printer has r
 within the gap bound; 3 nothing else is being sent to it; 4 it is idle; 5 the bed is clear;
 6 the file's kind, name and (for an archive) structure; 7 its size; 8 the printer it was
 sliced for; 9 the filament it needs against what is loaded. Print again runs 1 to 5 and 9.
+An upload with no start (the OctoPrint-compatible API) skips 5 and 9, and 4 too while
+UPLOAD_WHILE_PRINTING is on.
 
 With "Allow Clear the bed" ticked, the file must also pass the Clear the bed checks, all of
 them before anything is sent. The original is then uploaded, then a prepared copy of it, and
@@ -45,6 +47,7 @@ from .anycubic_local.printfile import (
     printer_name,
     scan_for_clearing,
     scan_purge_line,
+    split_suffix,
     write_prepared_copy,
 )
 from .clearing import bed_limit_for, cool_limit_for
@@ -84,8 +87,15 @@ MAX_FILE_BYTES = 100 * 1024 * 1024
 _LONGEST_MATERIAL = 64
 _WHITE = (255, 255, 255)
 
-# What diagnostics show for a submission that got all the way to a running job.
+# What diagnostics show for a submission that got all the way to a running job, and for one
+# that only stored the file on the printer (an upload with no start).
 OUTCOME_STARTED = "started"
+OUTCOME_UPLOADED = "uploaded"
+
+# May a file be stored on the printer (no start) while it prints? The running job is not
+# touched: the file only becomes the last file, for Print again. False refuses such an
+# upload with "printer_busy_upload", as every upload was refused before.
+UPLOAD_WHILE_PRINTING = True
 
 # The confirmation of a start the printer confirmed: one notification per printer, each
 # replacing the one before, titled with the printer's name. A constant, as strings.json has
@@ -165,6 +175,13 @@ def async_setup_actions(hass: HomeAssistant) -> None:
 
 
 @callback
+def printer_entries(hass: HomeAssistant) -> list[ConfigEntry]:
+    """Every printer set up: this integration's entries, not disabled and not ignored."""
+    return [entry for entry in hass.config_entries.async_entries(DOMAIN)
+            if entry.disabled_by is None and entry.source != SOURCE_IGNORE]
+
+
+@callback
 def _coordinator(hass: HomeAssistant, device_id: str | None) -> AnycubicCoordinator:
     """The printer behind a device: a loaded entry of this integration, and its printer.
 
@@ -175,8 +192,7 @@ def _coordinator(hass: HomeAssistant, device_id: str | None) -> AnycubicCoordina
     that is set up but not loaded is refused as not connected, named or not.
     """
     if device_id is None:
-        entries = [entry for entry in hass.config_entries.async_entries(DOMAIN)
-                   if entry.disabled_by is None and entry.source != SOURCE_IGNORE]
+        entries = printer_entries(hass)
         if len(entries) != 1:
             raise _refusal("printer_not_chosen")
         return _loaded(entries[0])
@@ -242,7 +258,8 @@ async def async_print_path(hass: HomeAssistant, coordinator: AnycubicCoordinator
     the printer, and "Print again" can start it.
     """
     await _with_outcome(coordinator,
-                        _async_submit_file(hass, coordinator, path, start=start))
+                        _async_submit_file(hass, coordinator, path, start=start),
+                        OUTCOME_STARTED if start else OUTCOME_UPLOADED)
 
 
 async def async_print_again(hass: HomeAssistant, coordinator: AnycubicCoordinator) -> None:
@@ -250,13 +267,37 @@ async def async_print_again(hass: HomeAssistant, coordinator: AnycubicCoordinato
     await _with_outcome(coordinator, _async_start_again(coordinator))
 
 
-async def _with_outcome(coordinator: AnycubicCoordinator, submission) -> None:
+async def _with_outcome(coordinator: AnycubicCoordinator, submission,
+                        outcome: str = OUTCOME_STARTED) -> None:
     try:
         await submission
     except HomeAssistantError as err:
         coordinator.last_guard_outcome = err.translation_key or "error"
         raise
-    coordinator.last_guard_outcome = OUTCOME_STARTED
+    coordinator.last_guard_outcome = outcome
+
+
+@callback
+def async_precheck(coordinator: AnycubicCoordinator, *, start: bool) -> None:
+    """The guards that need no file, for a caller that has not read the file yet.
+
+    The same refusals as a submission's own checks before the file: model, reporting,
+    nothing else being sent; the printer idle and the bed clear only for a start (an upload
+    with no start needs the printer idle only without UPLOAD_WHILE_PRINTING). Sends nothing;
+    a refusal is recorded as the outcome, as the submission's own would be. The submission
+    runs every guard again.
+    """
+    try:
+        _check_model(coordinator)
+        _check_reachable(coordinator)
+        if coordinator.submit_lock.locked():
+            raise _refusal("submit_in_progress")
+        _check_idle_for(coordinator, start)
+        if start:
+            _check_bed(coordinator)
+    except ServiceValidationError as err:
+        coordinator.last_guard_outcome = err.translation_key or "error"
+        raise
 
 
 def _check_model(coordinator: AnycubicCoordinator) -> None:
@@ -272,6 +313,37 @@ def _check_reachable(coordinator: AnycubicCoordinator) -> None:
 def _check_idle(coordinator: AnycubicCoordinator) -> None:
     if not coordinator.idle:
         raise _refusal("printer_busy")
+
+
+def _check_idle_for(coordinator: AnycubicCoordinator, start: bool) -> None:
+    """Guard 4: a start needs an idle printer; a file alone needs one only if
+    UPLOAD_WHILE_PRINTING is off."""
+    if start:
+        _check_idle(coordinator)
+    elif not UPLOAD_WHILE_PRINTING and not coordinator.idle:
+        raise _refusal("printer_busy_upload")
+
+
+def _check_not_running(coordinator: AnycubicCoordinator, name) -> None:
+    """A file sent during a print must not land on the running job's own file.
+
+    Compared by stem, in any case: the printer stores an archive's plate as plain G-code
+    and may report a job under its archive's name, so `part.gcode`, `part.3mf` and
+    `part.gcode.3mf` are all one file. With the running file's name not known, no file can
+    be shown to be another, and the upload is refused.
+    """
+    running = coordinator.data.printer.filename
+    if not isinstance(running, str) or not running.strip():
+        raise _refusal("upload_same_as_printing")
+    if _stem(running) in {_stem(name.original), _stem(name.marked)}:
+        raise _refusal("upload_same_as_printing")
+
+
+def _stem(name: str) -> str:
+    """A file name's stem for comparing: no folder, no known suffix, case-folded."""
+    base = name.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    parts = split_suffix(base)
+    return (parts[0] if parts else base).strip().casefold()
 
 
 def _check_bed(coordinator: AnycubicCoordinator) -> None:
@@ -370,13 +442,15 @@ async def _async_submit_file(hass: HomeAssistant, coordinator: AnycubicCoordinat
     if coordinator.submit_lock.locked():
         raise _refusal("submit_in_progress")
     async with coordinator.submit_lock:
-        _check_idle(coordinator)
+        _check_idle_for(coordinator, start)
         if start:
             _check_bed(coordinator)
         if path is None:
             raise _refusal("file_missing")
         try:
             name = printer_name(path.name, cap=PRINTER_NAME_CAP, marker=PUSH_OFF_MARKER)
+            if not start and not coordinator.idle:
+                _check_not_running(coordinator, name)
             size = await hass.async_add_executor_job(_size_of, path)
             if size <= 0:
                 raise FileRefused("file_empty")

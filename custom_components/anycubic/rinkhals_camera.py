@@ -56,6 +56,18 @@ SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024
 FEED_RETRY_AFTER = 60.0
 
 
+def rinkhals_url(host: str, path: str) -> str:
+    """The feed's address on `host`: in brackets if it is an IPv6 literal, then the port."""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"http://{host}:{RINKHALS_PORT}{path}"
+
+
+def rinkhals_stream_urls(host: str) -> tuple[str, str]:
+    """The feed's (stream, snapshot) addresses on `host`."""
+    return rinkhals_url(host, _STREAM_PATH), rinkhals_url(host, _SNAPSHOT_PATH)
+
+
 def _mime(response: aiohttp.ClientResponse) -> str:
     """The media type a response declares, without its parameters; "" if it declares none."""
     return response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
@@ -101,10 +113,7 @@ class AnycubicRinkhalsCamera(Camera):
 
     def _url(self, path: str) -> str:
         """The feed's address: the configured host, in brackets if it is an IPv6 literal."""
-        host = self.coordinator.host
-        if ":" in host and not host.startswith("["):
-            host = f"[{host}]"
-        return f"http://{host}:{RINKHALS_PORT}{path}"
+        return rinkhals_url(self.coordinator.host, path)
 
     async def _async_get(self, path: str) -> aiohttp.ClientResponse:
         """Open a GET to the feed. GET only — it answers HEAD with an error.

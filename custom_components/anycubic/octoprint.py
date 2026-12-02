@@ -2,7 +2,8 @@
 
 In OrcaSlicer, PrusaSlicer or Cura (OctoPrint plugin), add a printer with host type "OctoPrint"
 (OrcaSlicer: "Octo/Klipper"), the host ``http://<home-assistant>:8123/api/anycubic/octoprint``
-and, as the API key, a Home Assistant long-lived access token. With more than one printer,
+and, as the API key, a Home Assistant access token (a long-lived token from the user's
+profile). With more than one printer,
 put the printer's serial number or its name after it:
 ``.../api/anycubic/octoprint/<serial>``.
 
@@ -13,11 +14,13 @@ What it answers (the OctoPrint 1.x REST API, the part slicers and dashboards use
 * ``GET  /api/printer`` and ``/api/job``: state, temperatures, progress
 * ``GET  /api/files``: the last file sent from Home Assistant
 * ``POST /api/files/local``: multipart ``file`` and ``print``; the file goes through the same
-  guards as the ``print_file`` action, and is started if ``print`` is true
+  guards as the ``print_file`` action, and is started if ``print`` is true. Without a start
+  it is only stored, while a print runs too (``actions.UPLOAD_WHILE_PRINTING``)
 * ``POST /api/printer/tool`` and ``/api/printer/bed``: set a target (with or without a print running)
 * ``POST /api/job``: ``start`` (print the last file again), ``cancel``, ``pause``
 
 Access is the same as for the actions: only an administrator's token may change anything.
+The camera's addresses in ``/api/settings`` are given to an administrator's token only.
 """
 from __future__ import annotations
 
@@ -27,12 +30,13 @@ import logging
 import math
 import shutil
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from aiohttp import BodyPartReader, ClientPayloadError, web
+from aiohttp import BodyPartReader, ClientPayloadError, MultipartReader, web
 from aiohttp.http_exceptions import BadHttpMessage
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.http import KEY_HASS, HomeAssistantView
@@ -42,15 +46,24 @@ try:  # moved in newer Home Assistant releases
 except ImportError:  # pragma: no cover
     from homeassistant.components.http.auth import async_user_not_allowed_do_auth
 
-from .actions import MAX_FILE_BYTES, async_print_again, async_print_path
+from .actions import (
+    MAX_FILE_BYTES,
+    async_precheck,
+    async_print_again,
+    async_print_path,
+    printer_entries,
+)
 from .anycubic_local.const import JOB_PHASES
 from .const import (
     CAMERA_MODELS,
+    CAMERA_SOURCE_RINKHALS,
+    CONF_CAMERA_SOURCE,
     DOMAIN,
     MODEL_NAMES,
 )
 from .coordinator import AnycubicCoordinator
 from .definitions import PRINTER_NUMBERS
+from .rinkhals_camera import rinkhals_stream_urls
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -65,10 +78,82 @@ _MAX_FIELD_BYTES = 4096
 _MAX_PARTS = 16
 _ALLOWED_FIELDS = frozenset({"path", "print", "select"})
 _TRUE_VALUES = frozenset({"true", "1", "yes", "y", "on"})
+# What one upload request may make us read beyond the file itself: the other parts, all
+# counted together with the file against MAX_FILE_BYTES plus this.
+_REQUEST_EXTRA_BYTES = 1024 * 1024
+# The longest file name most file systems take, in bytes.
+_MAX_NAME_BYTES = 255
+# Double extensions kept whole when a long name is cut.
+_DOUBLE_SUFFIXES = (".gcode.3mf",)
+
+# The printers (entry ids) an upload is being received for: one at a time each.
+_RECEIVING: set[str] = set()
+# How long, in seconds, an upload may send nothing before it is ended. A client that goes
+# away without closing (a laptop asleep mid-upload) would otherwise hold the printer's
+# upload slot until the connection is reaped, which can take hours.
+RECEIVE_IDLE_TIMEOUT = 60.0
+# How long, in seconds, one upload may take in all: a client that trickles a byte now and
+# then never trips the idle limit, and would hold the slot for as long as it liked.
+RECEIVE_TOTAL_TIMEOUT = 300.0
+# What may be read as lines (the preamble, boundaries and part headers) in one request.
+# aiohttp keeps every header line of a part in memory at many times its size; a slicer
+# sends well under 2 kB of them.
+_MAX_LINE_BYTES = 64 * 1024
 
 
 class _TooLarge(Exception):
     pass
+
+
+class _Stalled(Exception):
+    pass
+
+
+class _MeteredStream:
+    """The request body as the multipart reader reads it.
+
+    Every byte read counts against one budget for the request: the preamble, each part's
+    headers, the parts the upload does not use (nested ones included) and the file. A
+    read that waits longer than RECEIVE_IDLE_TIMEOUT for data ends the upload. These are
+    the only calls aiohttp's multipart reader makes on the stream.
+    """
+
+    def __init__(self, stream, budget: int, lines: int = _MAX_LINE_BYTES) -> None:
+        self._stream = stream
+        self._left = budget
+        self._lines_left = lines
+
+    def _charge(self, data: bytes) -> bytes:
+        self._left -= len(data)
+        if self._left < 0:
+            raise _TooLarge
+        return data
+
+    async def _within(self, read):
+        try:
+            async with asyncio.timeout(RECEIVE_IDLE_TIMEOUT):
+                return await read
+        except TimeoutError:
+            raise _Stalled from None
+
+    async def read(self, n: int = -1) -> bytes:
+        return self._charge(await self._within(self._stream.read(n)))
+
+    async def readline(self) -> bytes:
+        line = self._charge(await self._within(self._stream.readline()))
+        self._lines_left -= len(line)
+        if self._lines_left < 0:
+            raise _TooLarge
+        return line
+
+    def at_eof(self) -> bool:
+        return self._stream.at_eof()
+
+    def unread_data(self, data: bytes) -> None:
+        # Given back to be read again: counted again then. aiohttp gives back only what
+        # it read with read(), never a line.
+        self._left += len(data)
+        self._stream.unread_data(data)
 
 
 def _text(status: int, message: str) -> web.Response:
@@ -87,7 +172,7 @@ def _authorize(hass: HomeAssistant, request: web.Request, *, admin: bool = False
     if refresh_token is None or not refresh_token.user.is_active:
         # Raised, so that Home Assistant's ban middleware counts the failed login.
         raise web.HTTPUnauthorized(
-            text="The API key must be a Home Assistant long-lived access token.")
+            text="The API key must be a Home Assistant access token.")
     user = refresh_token.user
     if async_user_not_allowed_do_auth(hass, user, request) is not None:
         raise web.HTTPUnauthorized(text="Access denied from this network location.")
@@ -102,14 +187,16 @@ def _slug(value: str | None) -> str:
 
 def _printer(hass: HomeAssistant, selector: str | None) -> AnycubicCoordinator:
     """The printer asked for: by serial number or name, or the only one set up."""
-    entries = [entry for entry in hass.config_entries.async_entries(DOMAIN)
-               if entry.disabled_by is None]
+    entries: list[ConfigEntry] = printer_entries(hass)
     if selector:
         wanted = _slug(selector)
         entries = [entry for entry in entries
                    if wanted in {_slug(entry.unique_id), _slug(entry.title)}]
         if not entries:
             raise web.HTTPNotFound(text=f"No printer called '{selector}'.")
+        if len(entries) > 1:
+            # Two printers of one model share their default name: never guess which.
+            raise web.HTTPConflict(text=f"More than one printer matches '{selector}'.")
     elif len(entries) > 1:
         raise web.HTTPConflict(
             text="More than one printer is set up: add its serial number or name to the "
@@ -124,8 +211,17 @@ def _printer(hass: HomeAssistant, selector: str | None) -> AnycubicCoordinator:
 
 def _failure(err: HomeAssistantError) -> web.Response:
     # A refusal (busy, bed not clear, wrong file) is the caller's to fix; the rest failed.
-    status = 409 if isinstance(err, ServiceValidationError) else 502
-    return _text(status, str(err) or "The printer did not accept the request.")
+    # So is a refusal with no translation of ours (a heater write the coordinator turns
+    # down: not ready, temperatures not reported yet); one of ours that is not a
+    # ServiceValidationError says that sending failed.
+    ours = getattr(err, "translation_domain", None) == DOMAIN
+    status = 409 if isinstance(err, ServiceValidationError) or not ours else 502
+    text = str(err)
+    if text and getattr(err, "translation_domain", None) == DOMAIN and not text.endswith("."):
+        # Home Assistant strips the full stop off a translated message; ours all end with
+        # one, and the slicer shows this text as it is.
+        text += "."
+    return _text(status, text or "The printer did not accept the request.")
 
 
 # --- state -------------------------------------------------------------------------------
@@ -136,7 +232,12 @@ def _temperature(actual, target) -> dict:
 
 
 def state_flags(coordinator: AnycubicCoordinator) -> tuple[str, dict]:
-    """OctoPrint's state text and flags, from what the printer reports."""
+    """OctoPrint's state text and flags, from what the printer reports.
+
+    Never "Error": the printer reports no fault status of its own, and clients take Error
+    for a printer that is gone. A kept fault is shown in /api/job's ``error`` only; a job
+    paused by one reads "Paused", and the printer after a stop reads "Operational".
+    """
     printer = coordinator.data.printer
     status = printer.status
     reachable = coordinator.reachable
@@ -146,10 +247,7 @@ def state_flags(coordinator: AnycubicCoordinator) -> tuple[str, dict]:
     printing = (printer.printing or status in JOB_PHASES) and not paused
     operational = reachable
     ready = operational and not printing and not paused and not cancelling
-    error = coordinator.last_error
-    if reachable and error is not None and not (printing or paused or cancelling):
-        text = f"Error: {error.reason}"
-    elif not reachable:
+    if not reachable:
         text = "Offline"
     elif cancelling:
         text = "Cancelling"
@@ -168,7 +266,7 @@ def state_flags(coordinator: AnycubicCoordinator) -> tuple[str, dict]:
         "cancelling": cancelling,
         "pausing": pausing,
         "sdReady": False,
-        "error": text.startswith("Error"),
+        "error": False,
         "ready": ready,
         "closedOrError": not reachable,
     }
@@ -215,8 +313,8 @@ def job_document(coordinator: AnycubicCoordinator) -> dict:
         },
         "state": text,
     }
-    if flags["error"]:
-        document["error"] = text.removeprefix("Error: ")
+    if coordinator.last_error is not None:
+        document["error"] = coordinator.last_error.reason
     return document
 
 
@@ -275,19 +373,27 @@ class ConnectionView(_OctoView):
 def webcam_urls(coordinator: AnycubicCoordinator) -> tuple[str, str] | None:
     """The camera's own stream and snapshot URLs on the printer, or None without a camera.
 
+    With the entry's Camera source on Rinkhals, the Rinkhals feed's, on any model: Rinkhals
+    turns the stock stream off. Built as the Rinkhals camera entity builds them.
+
     Straight to the printer at the configured host, not through Home Assistant, so whatever
     reads them (printGuard, a dashboard) needs no token. The printer's stock camera serves
     only while a capture is running, which the camera entity starts when it is watched.
     Only the port and path come from what the printer reports,
     as the camera entity does (a new-generation printer's path is a session token).
     """
+    if coordinator.config_entry.options.get(CONF_CAMERA_SOURCE) == CAMERA_SOURCE_RINKHALS:
+        return rinkhals_stream_urls(coordinator.host)
     if coordinator.hs.model_id not in CAMERA_MODELS:
         return None
     host = coordinator.host
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"
     stream = f"http://{host}:18088/flv"
-    reported = coordinator.video_stream_url or coordinator.data.printer.camera_url
+    # A reported URL that is not a string (a misbehaving printer) counts as none.
+    reported = next((url for url in (coordinator.video_stream_url,
+                                     coordinator.data.printer.camera_url)
+                     if isinstance(url, str) and url), None)
     try:
         parts = urlsplit(reported or "")
         if parts.hostname and parts.scheme.lower() in ("http", "https"):
@@ -303,10 +409,12 @@ class SettingsView(_OctoView):
 
     async def get(self, request: web.Request, printer: str | None = None) -> web.Response:
         hass = request.app[KEY_HASS]
-        _authorize(hass, request)
+        user = _authorize(hass, request)
         coordinator = _printer(hass, printer)
         name = MODEL_NAMES.get(coordinator.hs.model_id, "Anycubic printer")
-        urls = webcam_urls(coordinator)
+        # The URLs carry the printer's address and, on newer models, a camera session token
+        # that opens the camera with no Home Assistant login: for an administrator only.
+        urls = webcam_urls(coordinator) if user.is_admin else None
         webcam = {"webcamEnabled": False}
         if urls is not None:
             webcam = {"webcamEnabled": True, "streamUrl": urls[0], "snapshotUrl": urls[1],
@@ -466,22 +574,51 @@ class UploadView(_OctoView):
         if not request.content_type.startswith("multipart/"):
             return _text(415, "Expected multipart/form-data upload.")
         if (request.content_length is not None
-                and request.content_length > MAX_FILE_BYTES + 1024 * 1024):
+                and request.content_length > MAX_FILE_BYTES + _REQUEST_EXTRA_BYTES):
             return _text(413, "The file is too large.")
+        # What needs no file is checked before the body is read: a refusal costs no upload.
+        try:
+            async_precheck(coordinator, start=False)
+        except HomeAssistantError as err:
+            return _failure(err)
+        key = coordinator.config_entry.entry_id
+        if key in _RECEIVING:
+            return _text(409, "Another upload to this printer is in progress.")
+        _RECEIVING.add(key)
+        try:
+            return await self._receive_and_send(hass, request, coordinator, location)
+        finally:
+            _RECEIVING.discard(key)
+
+    async def _receive_and_send(self, hass: HomeAssistant, request: web.Request,
+                                coordinator: AnycubicCoordinator,
+                                location: str) -> web.Response:
+        def on_field(name: str, value: str) -> None:
+            # A start is checked as soon as it is asked for: before the file, if the slicer
+            # sends `print` first.
+            if name == "print" and _is_true(value):
+                async_precheck(coordinator, start=True)
 
         directory = Path(await hass.async_add_executor_job(tempfile.mkdtemp, "anycubic-octo-"))
         try:
             try:
-                fields, path = await _receive(hass, request, directory)
+                async with asyncio.timeout(RECEIVE_TOTAL_TIMEOUT):
+                    fields, path = await _receive(hass, request, directory, on_field)
+            except TimeoutError:
+                return _text(408, "The upload took too long.")
             except _TooLarge:
                 return _text(413, "The file is too large.")
+            except _Stalled:
+                return _text(408, "The upload stopped sending data.")
             except ValueError as err:
                 return _text(400, str(err))
             except (BadHttpMessage, ClientPayloadError) as err:
                 return _text(400, f"Malformed upload request: {err}")
+            except HomeAssistantError as err:
+                return _failure(err)
             if path is None:
                 return _text(400, "No file in the upload.")
-            start = fields.get("print", "").strip().lower() in _TRUE_VALUES
+            start = _is_true(fields.get("print", ""))
             started = start
             try:
                 await async_print_path(hass, coordinator, path, start=start)
@@ -524,19 +661,51 @@ def _remove(directory: Path) -> None:
         shutil.rmtree(directory)
 
 
+def _is_true(value: str) -> bool:
+    return value.strip().lower() in _TRUE_VALUES
+
+
+def _open_for_write(path: Path):
+    """Open the received file for writing. Executor."""
+    return path.open("wb")
+
+
+def _cut_utf8(text: str, room: int) -> str:
+    """`text` cut to at most `room` bytes of UTF-8, never inside a character."""
+    return text.encode()[:max(room, 0)].decode("utf-8", "ignore")
+
+
 def _safe_name(raw: str) -> str:
-    """The file's own name: no directories, no control characters, never hidden or empty."""
+    """The file's own name: no directories, no control characters, never hidden or empty,
+    and no longer than a file system takes (the stem is cut, the extension kept)."""
     name = Path(raw.replace("\\", "/")).name.strip()
     name = "".join(ch for ch in name if ch.isprintable())
     if not name or name.startswith("."):
         raise ValueError("The file's name is not usable.")
+    if len(name.encode()) > _MAX_NAME_BYTES:
+        lowered = name.lower()
+        suffix = next((s for s in _DOUBLE_SUFFIXES if lowered.endswith(s)), Path(name).suffix)
+        if len(suffix.encode()) >= _MAX_NAME_BYTES // 2:
+            suffix = ""
+        stem = name[:len(name) - len(suffix)]
+        name = _cut_utf8(stem, _MAX_NAME_BYTES - len(suffix.encode())).rstrip() + suffix
+        if not name or name.startswith("."):
+            raise ValueError("The file's name is not usable.")
     return name
 
 
-async def _receive(hass: HomeAssistant, request: web.Request,
-                   directory: Path) -> tuple[dict[str, str], Path | None]:
-    """Stream the multipart body: small fields into a dict, the file to disk."""
-    reader = await request.multipart()
+async def _receive(hass: HomeAssistant, request: web.Request, directory: Path,
+                   on_field: Callable[[str, str], None] | None = None,
+                   ) -> tuple[dict[str, str], Path | None]:
+    """Stream the multipart body: small fields into a dict, the file to disk.
+
+    `on_field(name, value)` is called as each known field is read, and may raise to end
+    the upload there. Every byte of the body counts against one budget for the request
+    (the file's cap and a little more), and a body that stops coming is ended (see
+    _MeteredStream).
+    """
+    reader = MultipartReader(request.headers, _MeteredStream(
+        request.content, MAX_FILE_BYTES + _REQUEST_EXTRA_BYTES))
     fields: dict[str, str] = {}
     saved: Path | None = None
     parts = 0
@@ -545,12 +714,14 @@ async def _receive(hass: HomeAssistant, request: web.Request,
         if parts > _MAX_PARTS:
             raise ValueError("Too many fields in the upload.")
         if not isinstance(part, BodyPartReader):
-            continue
+            # A nested multipart: no slicer sends one, and aiohttp would skip it by
+            # recursion, one level per nesting.
+            raise ValueError("Nested multipart parts are not supported.")
         if part.name == "file":
             if saved is not None:
                 raise ValueError("More than one file in one upload is not supported.")
             saved = directory / _safe_name(part.filename or "upload.gcode")
-            handle = await hass.async_add_executor_job(saved.open, "wb")
+            handle = await hass.async_add_executor_job(_open_for_write, saved)
             size = 0
             try:
                 while chunk := await part.read_chunk(_CHUNK):
@@ -567,6 +738,9 @@ async def _receive(hass: HomeAssistant, request: web.Request,
                 if len(buffer) > _MAX_FIELD_BYTES:
                     raise ValueError(f"The field '{part.name}' is too large.")
             fields[part.name] = buffer.decode("utf-8", "replace")
+            if on_field is not None:
+                on_field(part.name, fields[part.name])
         else:
+            # Read through the metered stream, so it counts and can stall out.
             await part.release()
     return fields, saved

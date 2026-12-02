@@ -251,24 +251,40 @@ In the slicer, add a physical printer:
 |---|---|
 | Host type | `OctoPrint` (OrcaSlicer: `Octo/Klipper`) |
 | Host | `http://<home-assistant>:8123/api/anycubic/octoprint` |
-| API key | a Home Assistant long-lived access token (Profile, Security) of an **administrator** |
+| API key | a Home Assistant access token (a long-lived token from your profile: Profile, Security) of an **administrator** |
 
 With more than one printer, add the printer's serial number or name:
 `http://<home-assistant>:8123/api/anycubic/octoprint/<serial>`.
 
 What is supported: the version, server, connection and settings calls the **Test** button makes;
-`GET /api/printer` and `GET /api/job` (state, temperatures, progress; after a fault the state
-reads `Error: <reason>` until the next print); `GET /api/files` (the last file sent);
-`POST /api/files/local` (upload, with `print=true` to start it); `POST /api/printer/tool` and
-`/bed` (set a target temperature, with or without a print running), and `POST /api/job` with
+`GET /api/printer` and `GET /api/job` (state, temperatures, progress; after a fault the printer
+reads `Operational` and `GET /api/job` carries the fault in its `error` field until the next
+print; a job paused by a fault reads `Paused`); `GET /api/files` (the last file sent);
+`POST /api/files/local` (upload, with `print=true` to start it; without it, the file is only
+stored, even while a print is running, and becomes the file `start` and Print again use);
+`POST /api/printer/tool` and `/bed` (set a target temperature, with or without a print running), and `POST /api/job` with
 `start` (print the last file again), `cancel` and `pause` (pause, resume, toggle). A token that
 is not an administrator's can read the state but cannot upload or control. Only the models that can
 print from Home Assistant accept an upload, as with the action.
 
-The camera is advertised in `/api/settings` as the printer's own stream URL (for example
-`http://<printer>:18088/flv`), straight to the printer and not through Home Assistant, so a tool
-such as printGuard needs no token for it. The stock camera only serves while a capture is running,
-that is, while a camera entity is being watched.
+The camera is advertised in `/api/settings`, to an administrator's token only, straight to the
+printer and not through Home Assistant, so a tool such as printGuard needs no token for it. With
+**Camera source** set to **Printer camera** it is the printer's own stream URL (for example
+`http://<printer>:18088/flv`); the stock camera only serves while a capture is running, that is,
+while a camera entity is being watched. With **Camera source** set to **Rinkhals camera** it is the
+Rinkhals feed, on any model: `http://<printer>:8080/?action=stream`, with the snapshot at
+`http://<printer>:8080/?action=snapshot`.
+
+A refused upload is answered as early as possible. A printer that is not reporting, or one that
+another file is being sent to, is refused before the file is read; so is a busy printer asked to
+start, when the slicer sends `print` before the file (sent after it, the file is read, then
+refused and deleted). Only one upload per printer is received at a time, a request is limited
+to 101 MB in all (64 KB of it for the form's own headers), an upload that sends nothing for a
+minute is ended, and so is one that takes more than five minutes in all. A file sent during a
+print under the running job's own name is refused: `part.gcode`, `part.3mf` and
+`part.gcode.3mf` count as one name, in any case, since the printer stores an archive's plate as
+`part.gcode`. Give it another name. If the printer is busy and does not say which file it is
+printing, a file sent without a start is refused until it does.
 
 Not supported: file listing and deletion on the printer, the sliced file's plate selection,
 multi-file uploads.
