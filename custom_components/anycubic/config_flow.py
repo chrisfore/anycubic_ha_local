@@ -258,8 +258,8 @@ class AnycubicOptionsFlow(_OptionsFlowBase):
                     translation_key=CONF_CAMERA_SOURCE)),
             # The OctoPrint-compatible API for this printer (octoprint.py): off unless
             # turned on, so a printer never used with a slicer exposes nothing new.
-            vol.Required(CONF_SLICER_API, default=bool(
-                entry.options.get(CONF_SLICER_API, SLICER_API_DEFAULT))): bool,
+            vol.Required(CONF_SLICER_API, default=entry.options.get(
+                CONF_SLICER_API, SLICER_API_DEFAULT) is True): bool,
         }
         if door_field:
             # The door sensor push-off will read (a later phase). Any binary sensor that
