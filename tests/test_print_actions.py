@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from homeassistant.components import persistent_notification as pn
 from homeassistant.components.file_upload import FileUploadData
-from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
+from homeassistant.config_entries import SOURCE_IGNORE, ConfigEntryDisabler, ConfigEntryState
 from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError, Unauthorized
 from homeassistant.helpers import device_registry as dr
@@ -983,3 +983,80 @@ async def test_a_file_the_printer_kept_under_another_name_is_not_started(env, an
         await _print_file(env, _stage(env, "Cube.gcode.3mf", archive))
     assert err.value.translation_key == "upload_name_changed"
     assert Transport.last.starts() == [] and env.coord.last_file is None
+
+
+# ------------------------------------------------- upload only, and the early checks (U3)
+
+
+async def test_an_ignored_printer_does_not_count(env):
+    MockConfigEntry(domain=DOMAIN, unique_id="SER-IGNORED", source=SOURCE_IGNORE,
+                    data={}).add_to_hass(env.hass)
+    assert actions_mod.printer_entries(env.hass) == [env.entry]
+    await env.hass.services.async_call(DOMAIN, "print_file",
+                                       {"file": _stage(env, "a.gcode", PLA_GCODE)}, blocking=True)
+    assert len(Transport.last.starts()) == 1
+
+
+async def test_printer_entries_leave_out_disabled_and_ignored(env):
+    MockConfigEntry(domain=DOMAIN, unique_id="SER-B", data={"host": "printer-b.example"},
+                    disabled_by=ConfigEntryDisabler.USER).add_to_hass(env.hass)
+    MockConfigEntry(domain=DOMAIN, unique_id="SER-C", source=SOURCE_IGNORE,
+                    data={}).add_to_hass(env.hass)
+    assert actions_mod.printer_entries(env.hass) == [env.entry]
+
+
+def _refused_key(call) -> str:
+    with pytest.raises(ServiceValidationError) as err:
+        call()
+    return err.value.translation_key
+
+
+async def test_precheck(env):
+    coord, precheck = env.coord, actions_mod.async_precheck
+    precheck(coord, start=True)
+    precheck(coord, start=False)
+    # Busy: a start is refused; a file alone is not (UPLOAD_WHILE_PRINTING).
+    coord._apply("info", {"state": "busy", "project": {"state": "printing"}})
+    assert _refused_key(lambda: precheck(coord, start=True)) == "printer_busy"
+    precheck(coord, start=False)
+    with patch.object(actions_mod, "UPLOAD_WHILE_PRINTING", False):
+        assert _refused_key(lambda: precheck(coord, start=False)) == "printer_busy_upload"
+    # Bed not clear: only a start cares.
+    coord._apply("info", {"state": "free", "project": None})
+    coord._raise_bed_flag("test")
+    assert _refused_key(lambda: precheck(coord, start=True)) == "bed_not_clear"
+    precheck(coord, start=False)
+    # Another file on its way, either way.
+    async with coord.submit_lock:
+        assert _refused_key(lambda: precheck(coord, start=False)) == "submit_in_progress"
+    # Not reporting, either way.
+    with patch.object(type(coord), "reachable", property(lambda self: False)):
+        assert _refused_key(lambda: precheck(coord, start=False)) == "printer_unreachable"
+    # A model that cannot print from Home Assistant, either way.
+    with patch.object(actions_mod, "PRINT_MODELS", frozenset()):
+        assert _refused_key(lambda: precheck(coord, start=False)) == "model_not_enabled"
+    _nothing_sent(env)
+
+
+async def test_print_path_upload_only_while_printing(env):
+    env.coord._apply("info", {"state": "busy", "project": {"state": "printing",
+                                                           "filename": "benchy.gcode"}})
+    path = env.tmp / "Desk bracket.gcode"
+    path.write_text(PLA_GCODE)
+    await actions_mod.async_print_path(env.hass, env.coord, path, start=False)
+    env.send.assert_awaited_once()
+    assert Transport.last.starts() == []
+    assert env.coord.last_file.name == "Desk bracket.gcode"
+    assert env.coord.last_guard_outcome == actions_mod.OUTCOME_UPLOADED == "uploaded"
+    # With uploads while printing turned off, it is refused before anything is sent.
+    env.send.reset_mock()
+    with patch.object(actions_mod, "UPLOAD_WHILE_PRINTING", False), \
+            pytest.raises(ServiceValidationError) as err:
+        await actions_mod.async_print_path(env.hass, env.coord, path, start=False)
+    assert err.value.translation_key == "printer_busy_upload"
+    env.send.assert_not_awaited()
+    # A start while printing is refused as before.
+    with pytest.raises(ServiceValidationError) as err:
+        await actions_mod.async_print_path(env.hass, env.coord, path, start=True)
+    assert err.value.translation_key == "printer_busy"
+    env.send.assert_not_awaited()

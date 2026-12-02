@@ -169,7 +169,7 @@ class AnycubicMqtt:
                            "msgid": uuid.uuid4().hex, "data": None})
         self.publish(query_topic(self._hs.model_id, self._hs.device_id, msg_type), body)
 
-    def publish(self, topic: str, payload: str) -> None:
+    def publish(self, topic: str, payload: str) -> bool:
         # paho reports a send it could not make in the RETURN VALUE, not by raising.
         # Discarding it is how a poll could keep "succeeding" against nothing (issue #9),
         # and how a publish that never left the client looked identical to one the printer
@@ -180,6 +180,7 @@ class AnycubicMqtt:
             _LOGGER.debug("publish to %s returned rc=%s", topic.rsplit("/", 1)[-1], rc)
         if rc == mqtt.MQTT_ERR_NO_CONN:
             self._connected = False
+        return rc == mqtt.MQTT_ERR_SUCCESS
 
     def _handle(self, client, userdata, message) -> None:
         try:

@@ -17,6 +17,10 @@ DEFAULT_QUERY_INTERVAL = 30  # seconds; heartbeat poll
 CONF_CAMERA_SOURCE = "camera_source"
 CAMERA_SOURCE_PRINTER = "printer"
 CAMERA_SOURCE_RINKHALS = "rinkhals"
+# "Allow slicer uploads": the OctoPrint-compatible API (octoprint.py) answers for this
+# printer only when it is on. Off unless the user turns it on.
+CONF_SLICER_API = "slicer_api"
+SLICER_API_DEFAULT = False
 MANUFACTURER = "Anycubic"
 
 # Printing from Home Assistant (the print_file and print_again actions, "Print again", "Bed
@@ -24,6 +28,15 @@ MANUFACTURER = "Anycubic"
 # until another model is validated with diagnostics. Push-off (a later phase) is narrower.
 PRINT_MODELS: frozenset[str] = frozenset({"20025", "20029"})
 PUSH_OFF_MODELS: frozenset[str] = frozenset({"20029"})
+
+# Setting a heater target with no job, as the slicer's preheat (`tempature`/`set`). Only on
+# models where an idle preheat, and an idle preheat to 0, have been seen to work: the Kobra S1
+# (the cloud library's confirmation) and the S1 Max (bench probe). Every other model refuses an
+# idle write with IDLE_WRITE_REFUSED, as before.
+PREHEAT_MODELS: frozenset[str] = frozenset({"20025", "20029"})
+# An idle write the printer would discard without acting on it (issue #10).
+IDLE_WRITE_REFUSED = ("The printer only accepts setpoint changes while a print is running. "
+                      "It ignores them when idle, so this would have had no effect.")
 
 # Longest silence from the printer, in seconds, that is not a gap. Two missed polls. After a
 # longer one nobody can say what happened at the printer, so the bed counts as not clear.

@@ -17,7 +17,8 @@ def _box(payload: dict, box_id: int = 0) -> dict:
 
 def build(model_id: str, device_id: str, command: str, *, value=None, on=None,
           brightness=None, target_temp=None, duration=None, box_id: int = 0,
-          filename=None, ts=None, msgid=None):
+          filename=None, nozzle_temp=None, bed_temp=None, other_nozzle=None, other_bed=None,
+          ts=None, msgid=None):
     """Return (topic, payload_dict) for a control command.
 
     ts/msgid default to a real epoch-ms clock and a fresh uuid; they are parameters only
@@ -33,6 +34,22 @@ def build(model_id: str, device_id: str, command: str, *, value=None, on=None,
                "set_fan_speed": "fan_speed_pct", "set_aux_fan": "aux_fan_speed_pct",
                "set_box_fan": "box_fan_level", "set_speed_mode": "print_speed_mode"}[command]
         mtype, action, data = "print", "update", {"taskid": _TASKID, "settings": {key: value}}
+    elif command == "preheat":
+        # The slicer's preheat: works with no job. type 0 nozzle, 1 bed, 2 both.
+        # Confirmed on a Kobra S1 by the cloud library; not yet on hardware here.
+        mtype, action = "tempature", "set"
+        if nozzle_temp is None and bed_temp is None:
+            raise ValueError("preheat needs a nozzle or a bed temperature")
+        # One heater named: the other field carries that heater's current target, so a
+        # firmware that ignores `type` leaves it as it is. Never a default 0, which would
+        # turn it off.
+        heat_type = 0 if bed_temp is None else 1 if nozzle_temp is None else 2
+        nozzle = nozzle_temp if nozzle_temp is not None else other_nozzle
+        bed = bed_temp if bed_temp is not None else other_bed
+        if nozzle is None or bed is None:
+            raise ValueError("a one-heater preheat needs the other heater's current target")
+        data = {"type": heat_type, "target_hotbed_temp": int(bed),
+                "target_nozzle_temp": int(nozzle)}
     elif command in ("light", "camera_light"):
         mtype, action = "light", "control"
         # On/off light: when no brightness is given, turn fully on (100). status 0 -> off.

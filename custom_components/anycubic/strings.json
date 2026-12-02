@@ -31,7 +31,14 @@
   "options": {
     "step": {
       "init": {
-        "data": { "camera_source": "Camera source", "door_sensor": "Door sensor" }
+        "data": {
+          "camera_source": "Camera source",
+          "door_sensor": "Door sensor",
+          "slicer_api": "Allow slicer uploads"
+        },
+        "data_description": {
+          "slicer_api": "Lets a slicer such as OrcaSlicer send files to this printer through Home Assistant."
+        }
       }
     }
   },
@@ -178,6 +185,8 @@
     "printer_unreachable": { "message": "Home Assistant has not heard from the printer for over a minute. Check that it is on and connected." },
     "submit_in_progress": { "message": "A file is already being sent to this printer. Wait for it to finish." },
     "printer_busy": { "message": "The printer is busy. Try again when the current job ends." },
+    "printer_busy_upload": { "message": "The printer accepts files only when it is not printing." },
+    "upload_same_as_printing": { "message": "That file is printing now. Give the new file another name to send it during this print." },
     "bed_not_clear": { "message": "Clear the bed, then press \"Bed is clear\"." },
     "file_missing": { "message": "The file is no longer available. Choose it again." },
     "file_unreadable": { "message": "The file could not be read. Choose it again." },

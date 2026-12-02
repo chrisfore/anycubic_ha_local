@@ -10,6 +10,7 @@ from homeassistant.const import UnitOfMass
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .anycubic_local.const import JOB_PHASES, PAUSED_PHASES
 from .clearing import STATES as CLEARING_STATES
 from .const import ACE_SLOT_COUNT, ENCLOSED_MODELS, PUSH_OFF_MODELS, box_has_dryer
 from .coordinator import AnycubicCoordinator
@@ -146,9 +147,11 @@ class AnycubicFilamentUsedSensor(AnycubicEntity, SensorEntity):
 
 
 class AnycubicPauseReasonSensor(AnycubicEntity, SensorEntity):
-    """Why the print is paused: "Paused by user", "Filament is stuck", … Unknown otherwise.
+    """Why the print is paused, or the last fault that stopped one: "Filament is stuck",
+    "Retraction abnormal", ... The fault stays after the print is over, until the next one
+    starts, and is never shown while a job is printing. Unknown otherwise.
 
-    Read from the coordinator's reason, not from PrinterState: info never carries it.
+    Read from the coordinator, not from PrinterState: info never carries the reason.
     """
 
     _attr_translation_key = "pause_reason"
@@ -157,15 +160,24 @@ class AnycubicPauseReasonSensor(AnycubicEntity, SensorEntity):
     def __init__(self, coordinator: AnycubicCoordinator) -> None:
         super().__init__(coordinator, "pause_reason")
 
+    def _reason(self):
+        reason = self.coordinator.data.reason
+        if reason is not None and reason.paused:
+            return reason
+        printer = self.coordinator.data.printer
+        if printer.printing or printer.status in JOB_PHASES - PAUSED_PHASES:
+            return None
+        return self.coordinator.last_error
+
     @property
     def native_value(self):
-        reason = self.coordinator.data.reason
-        return reason.reason if reason is not None and reason.paused else None
+        reason = self._reason()
+        return reason.reason if reason is not None else None
 
     @property
     def extra_state_attributes(self):
-        reason = self.coordinator.data.reason
-        if reason is None or not reason.paused:
+        reason = self._reason()
+        if reason is None:
             return None
         return {"code": reason.code, "by_user": reason.by_user}
 

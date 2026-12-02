@@ -130,6 +130,15 @@ def test_publish_into_a_dead_socket_reports_disconnected():
     assert c.connected is False
 
 
+def test_publish_says_whether_it_was_sent():
+    """The same return code, handed up: True only for a send paho made."""
+    c = _client()
+    assert c.publish("t/print", "{}") is True
+    for rc in (paho.MQTT_ERR_NO_CONN, paho.MQTT_ERR_QUEUE_SIZE, paho.MQTT_ERR_PAYLOAD_SIZE):
+        c._c.publish_rc = rc
+        assert c.publish("t/print", "{}") is False, rc
+
+
 def test_forwards_video_report_with_null_data():
     """S1-family video reports carry data:null (state:"initSuccess") — they must still
     reach the coordinator so a waiter knows the printer answered startCapture."""

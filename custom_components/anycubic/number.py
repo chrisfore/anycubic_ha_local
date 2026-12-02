@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import ENCLOSED_MODELS, box_has_dryer
+from .const import ENCLOSED_MODELS, IDLE_WRITE_REFUSED, box_has_dryer
 from .coordinator import AnycubicCoordinator
 from .definitions import PRINTER_NUMBERS, AnycubicNumberEntityDescription
 from .entity import AnycubicAceEntity, AnycubicEntity, async_setup_ace_entities
@@ -27,16 +27,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, add: AddEnt
 
 
 class AnycubicNumber(AnycubicEntity, NumberEntity):
-    """A live printer setpoint — reads the reported target, writes via print/update settings.
+    """A live printer setpoint.
 
-    Writable only while a job is running. These are *print-job* settings: the firmware applies
-    them to the current task and silently discards them when there is none, so an idle write
-    used to look like it worked and then revert on the next poll (issue #10). The value stays
-    readable when idle — it is the printer's real reported target — but a write is refused
-    with an explanation rather than sent into a void. min=0 turns the heater off.
-
-    There is no idle preheat command in this protocol; `print`/`update` is the only way to
-    move a setpoint, and it needs a task.
+    Nozzle and bed targets also work idle on the Kobra S1 and S1 Max (sent as a preheat;
+    see async_set_heater_target). Fans are job-only: the firmware discards them when idle
+    (issue #10), so those are refused.
     """
 
     entity_description: AnycubicNumberEntityDescription
@@ -50,11 +45,14 @@ class AnycubicNumber(AnycubicEntity, NumberEntity):
         return getattr(self.coordinator.data.printer, self.entity_description.attr)
 
     async def async_set_native_value(self, value: float) -> None:
+        command = self.entity_description.command
+        if self.entity_description.attr in ("nozzle_target", "bed_target"):
+            # The coordinator picks job setting or preheat, and shows the new target itself.
+            await self.coordinator.async_set_heater_target(command, int(value))
+            return
         if not self.coordinator.job_active:
-            raise HomeAssistantError(
-                "The printer only accepts setpoint changes while a print is running. "
-                "It ignores them when idle, so this would have had no effect.")
-        await self.coordinator.async_send_command(self.entity_description.command, value=int(value))
+            raise HomeAssistantError(IDLE_WRITE_REFUSED)
+        await self.coordinator.async_send_command(command, value=int(value))
         # Reflect immediately; the printer echoes the new target within a second. Safe now
         # that the command is only sent when the firmware will actually act on it.
         setattr(self.coordinator.data.printer, self.entity_description.attr, int(value))
