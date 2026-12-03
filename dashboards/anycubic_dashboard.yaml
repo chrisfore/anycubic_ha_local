@@ -95,6 +95,9 @@ views:
               camera_view: live
               entities:
                 - entity: light.anycubic_kobra_s1_max_chamber_light
+              card_mod:
+                style: |
+                  ha-icon-button { color: {{ '#FFC107' if is_state('light.anycubic_kobra_s1_max_chamber_light','on') else '#E0E0E0' }} !important; }
           - type: conditional
             conditions:
               - condition: state
@@ -107,23 +110,18 @@ views:
                 entity: sensor.anycubic_kobra_s1_max_status
                 state_not: [preheating, printing, pausing, paused, resuming, resumed]
             card:
-              type: vertical-stack
-              cards:
-                - type: picture-entity
-                  entity: camera.anycubic_kobra_s1_max_camera
-                  camera_view: auto
-                  show_name: false
-                  show_state: false
-                  tap_action:
-                    action: more-info
-                - type: custom:mushroom-template-card
-                  entity: camera.anycubic_kobra_s1_max_camera
-                  primary: Camera
-                  secondary: Tap to view the live feed
-                  icon: mdi:cctv
-                  icon_color: disabled
-                  tap_action:
-                    action: more-info
+              type: picture-glance
+              title: ""
+              camera_image: camera.anycubic_kobra_s1_max_camera
+              camera_view: auto
+              tap_action:
+                action: more-info
+                entity: camera.anycubic_kobra_s1_max_camera
+              entities:
+                - entity: light.anycubic_kobra_s1_max_chamber_light
+              card_mod:
+                style: |
+                  ha-icon-button { color: {{ '#FFC107' if is_state('light.anycubic_kobra_s1_max_chamber_light','on') else '#E0E0E0' }} !important; }
 
           # ============================ ACE 2 ============================
           - type: custom:mushroom-title-card
