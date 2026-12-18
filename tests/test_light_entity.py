@@ -252,6 +252,36 @@ async def test_kobra4_camera_light_appears_once_peripherie_reports_a_camera(hass
     assert list(_light_entities(hass)) == ["SER-4_camera_light"]
 
 
+HS_KX = HandshakeResult("1.2.3.4", 9883, "u", "p", "DEV", "20030", "SER-KX")
+
+
+async def test_kobra_x_gets_the_camera_light_too(hass):
+    """The Kobra X has the same camera light (issue #26) and reports it as its only lamp."""
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="SER-KX", data={"host": "1.2.3.4"})
+    entry.add_to_hass(hass)
+    with patch("custom_components.anycubic.do_handshake", return_value=HS_KX), \
+         patch("custom_components.anycubic.coordinator.mqtt_mod.AnycubicMqtt", FakeTransport):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    coord = entry.runtime_data
+    coord._apply("peripherie", {"camera": 1})
+    await hass.async_block_till_done()
+    ents = _light_entities(hass)
+    assert list(ents) == ["SER-KX_camera_light"]       # open frame: no chamber light
+    eid = ents["SER-KX_camera_light"]
+
+    # The Kobra X's own answer to the light query (issue #26).
+    coord._apply("light", {"lights": [{"brightness": 100, "status": 1, "type": 3}]})
+    await hass.async_block_till_done()
+    assert hass.states.get(eid).state == "on"
+
+    coord.async_send_command = AsyncMock()
+    await hass.services.async_call("light", "turn_off", {"entity_id": eid}, blocking=True)
+    coord.async_send_command.assert_awaited_with("camera_light", on=False)
+    await hass.async_block_till_done()
+    assert hass.states.get(eid).state == "off"
+
+
 async def test_kobra4_without_a_camera_gets_no_camera_light(hass):
     entry = await _setup_k4(hass)
     entry.runtime_data._apply("peripherie", {"camera": 0, "multiColorBox": 0, "udisk": 1})

@@ -63,6 +63,8 @@ The integration finds out which model you have and adds only the entities that m
 | Photon (resin) | ❌ No local LAN control | — |
 
 - Chamber temperature, chamber light and the box fan exist only on the enclosed **S1 / S1 Max**.
+- The **camera light** exists on the **Kobra 4** and **Kobra X**, once the printer reports its
+  camera.
 - The **Kobra X** built-in 4-color changer shows up as a device named **Multi-color unit**
   (slots and auto-feed; it has no dryer).
 - With **two ACE units**, each gets its own device (for example "ACE Pro #2").

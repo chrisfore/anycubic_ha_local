@@ -1,4 +1,4 @@
-"""Chamber light and the Kobra 4 camera light — on/off (neither is dimmed here)."""
+"""Chamber light and the Kobra 4 / X camera light — on/off (neither is dimmed here)."""
 from __future__ import annotations
 
 from typing import Any
@@ -82,7 +82,7 @@ class AnycubicLight(AnycubicEntity, LightEntity):
 
 
 class AnycubicCameraLight(AnycubicEntity, LightEntity):
-    """The Kobra 4's camera light (light type 3), tracked apart from the chamber light."""
+    """The Kobra 4 / X camera light (light type 3), tracked apart from the chamber light."""
 
     _attr_translation_key = "camera_light"
     _attr_color_mode = ColorMode.ONOFF

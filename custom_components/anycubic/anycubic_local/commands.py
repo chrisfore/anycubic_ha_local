@@ -53,7 +53,7 @@ def build(model_id: str, device_id: str, command: str, *, value=None, on=None,
     elif command in ("light", "camera_light"):
         mtype, action = "light", "control"
         # On/off light: when no brightness is given, turn fully on (100). status 0 -> off.
-        # "camera_light" is the Kobra 4's camera light: the same command for another lamp.
+        # "camera_light" is the Kobra 4 / X camera light: the same command for another lamp.
         light_type = LIGHT_TYPE_CAMERA if command == "camera_light" else LIGHT_TYPE_CHAMBER
         data = {"type": light_type, "status": 1 if on else 0,
                 "brightness": (100 if brightness is None else brightness) if on else 0}

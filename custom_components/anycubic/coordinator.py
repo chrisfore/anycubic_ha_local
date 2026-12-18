@@ -156,7 +156,7 @@ class AnycubicData:
     printer: PrinterState = field(default_factory=PrinterState)
     ace: list[AceBox] = field(default_factory=list)
     light: LightState = field(default_factory=LightState)
-    # The Kobra 4's camera light (issue #17). None until the printer says how it is.
+    # The Kobra 4 / X camera light (issues #17, #26). None until the printer says how it is.
     camera_light: LightState | None = None
     # None until the printer reports one. It only reports `extfilbox` while no ACE unit is
     # attached, so None means "no bare spool in use", not "not read yet".
