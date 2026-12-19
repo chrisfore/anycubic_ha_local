@@ -417,7 +417,8 @@ JOB_PHASES = frozenset({"preheating", "auto_leveling", "vibrating", "flow_calibr
 # report parser on purpose: the printer answers a light command with a bare light object,
 # and the parser believes one only for the lamp the builder commands (issue #14).
 LIGHT_TYPE_CHAMBER = 2
-# The camera light on the Kobra 4 (model 20028), switched with the same command (issue #17).
+# The camera light on the Kobra 4 (20028, issue #17) and Kobra X (20030, issue #26), switched
+# with the same command.
 LIGHT_TYPE_CAMERA = 3
 
 
