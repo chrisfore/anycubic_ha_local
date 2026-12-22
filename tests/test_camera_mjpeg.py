@@ -205,6 +205,62 @@ async def test_a_feed_that_ends_is_opened_again_for_the_viewer(hass, mjpeg, hass
     resp.close()
 
 
+async def test_a_viewer_gone_before_the_first_frame_leaves_nothing_running(hass, mjpeg):
+    """Cancelled while waiting for the first frame (the card closed, or camera_proxy's
+    timeout): FFmpeg is ended and capture stopped, lights put back, not left for nobody."""
+    mjpeg.ffmpeg.mode("0")                        # connects, never gives a frame
+    feeds = []
+    start = camera_mod._MjpegFeed.async_start
+
+    async def recording_start(feed, hass_, url):
+        feeds.append(feed)
+        await start(feed, hass_, url)
+
+    with patch.object(camera_mod._MjpegFeed, "async_start", recording_start):
+        still = hass.async_create_task(mjpeg.cam._async_take_still())
+        for _ in range(100):
+            if mjpeg.ffmpeg.launches():
+                break
+            await asyncio.sleep(0.05)
+        still.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await still
+    [feed] = feeds
+    assert feed._proc.returncode is not None
+    assert mjpeg.cam._feed is None
+    assert mjpeg.sent() == KICK + PUT_BACK
+
+
+async def test_a_stalled_feed_is_opened_again_for_the_viewer(hass, mjpeg, hass_client):
+    """The connection stays open but frames stop: FFmpeg still runs, and the feed is
+    replaced anyway."""
+    mjpeg.ffmpeg.mode("2")                        # two frames, then silence
+    with patch.object(camera_mod, "MJPEG_FRAME_TIMEOUT", 0.5):
+        client = await hass_client()
+        resp = await client.get(f"/api/camera_proxy_stream/{mjpeg.entity_id}")
+        await _read_frames(resp, 2)
+        for _ in range(100):
+            if len(mjpeg.ffmpeg.launches()) >= 2:
+                break
+            await asyncio.sleep(0.05)
+        assert len(mjpeg.ffmpeg.launches()) >= 2
+        resp.close()
+
+
+async def test_a_still_does_not_hand_out_the_frame_of_a_stalled_feed(hass, mjpeg):
+    mjpeg.ffmpeg.mode("1")                        # one frame, then silence
+    with patch.object(camera_mod, "MJPEG_FRAME_TIMEOUT", 0.3), \
+         patch.object(camera_mod, "MJPEG_LINGER", 5):
+        assert await mjpeg.cam._async_take_still() == b"\xff\xd8frame-0\xff\xd9"
+        stalled = mjpeg.cam._feed
+        await asyncio.sleep(0.4)
+        assert stalled.running and stalled.stalled
+        await mjpeg.cam._async_take_still()
+    assert len(mjpeg.ffmpeg.launches()) == 2
+    assert mjpeg.cam._feed is not stalled
+    assert stalled._proc.returncode is not None
+
+
 async def test_removing_the_entity_ends_ffmpeg_and_capture(hass, mjpeg):
     await mjpeg.cam.async_camera_image()
     proc = mjpeg.cam._feed._proc

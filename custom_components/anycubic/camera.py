@@ -342,7 +342,12 @@ class AnycubicCamera(Camera):
             else:
                 image = await self._async_take_still_kicked()
         if image is None and self._stream_just_started(stream):
-            return await stream.async_get_image()
+            # Until its first keyframe the stream has no image to give: wait for it.
+            try:
+                async with asyncio.timeout(STILL_TIMEOUT):
+                    return await stream.async_get_image(wait_for_next_keyframe=True)
+            except TimeoutError:
+                _LOGGER.debug("no keyframe within %ss for a still", STILL_TIMEOUT)
         return image
 
     def _stream_just_started(self, stream: Stream | None) -> bool:
@@ -645,12 +650,18 @@ class _MjpegFeed:
         self._changed = asyncio.Condition()
         self.frame: bytes | None = None
         self.seq = 0
+        self._frame_at = monotonic()   # of the last frame, or of the start before the first
         self._ended = False
         self._errors: list[str] = []
 
     @property
     def running(self) -> bool:
         return self._proc is not None and not self._ended
+
+    @property
+    def stalled(self) -> bool:
+        """Running, but no frame for MJPEG_FRAME_TIMEOUT: the connection is open and dead."""
+        return self.running and monotonic() - self._frame_at > MJPEG_FRAME_TIMEOUT
 
     async def async_start(self, hass: HomeAssistant, url: str) -> None:
         args = [self._binary, "-hide_banner", "-loglevel", "error", "-nostdin"]
@@ -660,6 +671,7 @@ class _MjpegFeed:
             args += ["-fflags", "nobuffer"]
         args += ["-i", url, "-an", "-c:v", "mjpeg", "-q:v", str(MJPEG_QUALITY),
                  "-f", "mpjpeg", "-"]
+        self._frame_at = monotonic()
         self._proc = await asyncio.create_subprocess_exec(
             *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE)
@@ -682,6 +694,7 @@ class _MjpegFeed:
                 frame = await proc.stdout.readexactly(length)
                 async with self._changed:
                     self.frame, self.seq = frame, self.seq + 1
+                    self._frame_at = monotonic()
                     self._changed.notify_all()
         except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, ValueError):
             pass
@@ -760,7 +773,7 @@ class AnycubicMjpegCamera(AnycubicCamera):
                 if got is None:
                     # Ended or stalled (the printer stopped capture, or was switched
                     # off): opened again once, and the card goes on where it was.
-                    feed = await self._async_open_feed()
+                    feed = await self._async_open_feed(dead=feed)
                     if feed is None:
                         return None
                     seq = 0
@@ -778,41 +791,57 @@ class AnycubicMjpegCamera(AnycubicCamera):
 
     async def _async_take_still(self) -> bytes | None:
         feed = self._feed
-        if feed is not None and feed.running and feed.frame is not None:
+        if feed is not None and feed.running and not feed.stalled and feed.frame is not None:
             return feed.frame
         if not self.coordinator.has_transport:
             return None
-        feed = await self._async_open_feed()
+        feed = await self._async_open_feed(dead=feed)
         if not self._viewers:
             self._schedule_linger()
         return None if feed is None else feed.frame
 
-    async def _async_open_feed(self) -> _MjpegFeed | None:
-        """The running feed, started with capture if there is none."""
+    async def _async_open_feed(self, dead: _MjpegFeed | None = None) -> _MjpegFeed | None:
+        """The running feed, started with capture if there is none.
+
+        `dead` is a feed the caller saw end or stall: it is replaced even if its FFmpeg is
+        still running, unless another caller has replaced it already.
+        """
         async with self._kick_lock:
-            if self._feed is not None and self._feed.running:
-                return self._feed
-            if self._feed is None:
+            current = self._feed
+            if (current is not None and current.running and not current.stalled
+                    and current is not dead):
+                return current
+            if current is None:
                 # Capture is not ours yet: the lights it switches on are noted now.
                 self._restore = self._lights_off()
             else:
-                await self._feed.async_stop()
+                await current.async_stop()
                 self._feed = None
-            binary = ffmpeg.get_ffmpeg_manager(self.hass).binary
-            for attempt in range(MJPEG_OPEN_ATTEMPTS):
-                if not self.coordinator.has_transport:
-                    break
-                if attempt:
-                    await asyncio.sleep(MJPEG_RETRY_DELAY)
-                url = await self._async_kick()
-                feed = _MjpegFeed(binary)
-                await feed.async_start(self.hass, url)
-                if await feed.async_next(0, MJPEG_FIRST_FRAME_TIMEOUT) is not None:
-                    self._feed = feed
-                    return feed
-                _LOGGER.debug("no camera frame within %ss (attempt %s)",
-                              MJPEG_FIRST_FRAME_TIMEOUT, attempt + 1)
-                await feed.async_stop()
+            feed = None
+            try:
+                binary = ffmpeg.get_ffmpeg_manager(self.hass).binary
+                for attempt in range(MJPEG_OPEN_ATTEMPTS):
+                    if not self.coordinator.has_transport:
+                        break
+                    if attempt:
+                        await asyncio.sleep(MJPEG_RETRY_DELAY)
+                    url = await self._async_kick()
+                    feed = _MjpegFeed(binary)
+                    await feed.async_start(self.hass, url)
+                    if await feed.async_next(0, MJPEG_FIRST_FRAME_TIMEOUT) is not None:
+                        self._feed = feed
+                        return feed
+                    _LOGGER.debug("no camera frame within %ss (attempt %s)",
+                                  MJPEG_FIRST_FRAME_TIMEOUT, attempt + 1)
+                    await feed.async_stop()
+                    feed = None
+            except asyncio.CancelledError:
+                # The viewer left (or the still timed out) before the first frame:
+                # FFmpeg and capture are not left running for nobody.
+                if feed is not None:
+                    await feed.async_stop()
+                await self._async_capture_off()
+                raise
             await self._async_capture_off()
             return None
 

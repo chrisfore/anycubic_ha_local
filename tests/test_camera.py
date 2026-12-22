@@ -1127,3 +1127,23 @@ async def test_a_still_asked_with_live_view_comes_from_the_stream(hass):
     grab.assert_not_awaited()
     sent = [c.args[0] for c in coord.async_send_command.await_args_list]
     assert sent.count("camera_start") == 1 and "camera_stop" not in sent[sent.index("camera_start"):]
+    # Before its first keyframe the stream has no image: the still waits for one.
+    stream.async_get_image.assert_awaited_once_with(wait_for_next_keyframe=True)
+
+
+async def test_a_still_from_a_stream_that_gives_no_keyframe_gives_up(hass):
+    cam, coord = await _still_camera(hass)
+    stream = FakeStream("http://1.2.3.4:18088/flv")
+
+    async def never(**kwargs):
+        await asyncio.sleep(60)
+
+    stream.async_get_image = never
+    async with cam._kick_lock:
+        still = hass.async_create_task(cam._async_take_still())
+        await asyncio.sleep(0)
+        await cam._async_kick()
+        stream.add_provider("hls")
+        cam.stream = stream
+    with patch("custom_components.anycubic.camera.STILL_TIMEOUT", 0.1):
+        assert await still is None
