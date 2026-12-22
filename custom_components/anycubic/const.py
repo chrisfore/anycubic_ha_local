@@ -17,6 +17,8 @@ DEFAULT_QUERY_INTERVAL = 30  # seconds; heartbeat poll
 CONF_CAMERA_SOURCE = "camera_source"
 CAMERA_SOURCE_PRINTER = "printer"
 CAMERA_SOURCE_RINKHALS = "rinkhals"
+# The printer camera served as MJPEG rather than through HLS (see camera.py).
+CAMERA_SOURCE_PRINTER_MJPEG = "printer_mjpeg"
 # "Allow slicer uploads": the OctoPrint-compatible API (octoprint.py) answers for this
 # printer only when it is on. Off unless the user turns it on.
 CONF_SLICER_API = "slicer_api"

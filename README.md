@@ -293,7 +293,8 @@ this: `http://<home-assistant>:8123/api/anycubic/octoprint/<name-or-serial>`.
 - Set the nozzle and bed temperature. On the Kobra S1 and S1 Max this also works when the printer
   is idle (it preheats). On other models it works only during a print.
 - Use the camera: the printer's own camera, or the Rinkhals camera when **Camera source** is set
-  to **Rinkhals camera**.
+  to **Rinkhals camera**. Set it to **Printer camera, quick to start (MJPEG)** for live view that
+  starts in about 3 seconds instead of 8 (see [Camera slow to start](#troubleshooting)).
 - See the printer in OrcaSlicer's **Device** tab: status, progress, temperatures, the live camera,
   and **Pause** / **Stop**. On the Kobra S1 and S1 Max there is also a chamber **Light** switch.
   With an ACE attached, the tab shows each slot's filament, color and amount left, the box's
@@ -415,6 +416,11 @@ default device names.
 - **Loaded slot shows "None":** no filament is in the toolhead.
 - **Camera will not play:** make sure `ffmpeg` is available and the printer's stream port is
   reachable from Home Assistant (18088 on most models).
+- **Camera slow to start:** with **Printer camera** the live view goes through Home Assistant's
+  HLS stream, which shows nothing until it has a whole 6-second segment. **Printer camera, quick
+  to start (MJPEG)** in **Configure** sends each frame as soon as it is decoded. It costs some CPU
+  while somebody watches (FFmpeg turns the video into JPEG frames), and the camera can no longer be
+  recorded.
 - **Chamber light turns on by itself:** the printer switches its light on whenever the camera
   runs. Leave **Preload camera stream** (camera settings) off.
 - **Bug reports:** attach diagnostics from the device page (⋮ → **Download diagnostics**).

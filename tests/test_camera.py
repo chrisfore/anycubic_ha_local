@@ -252,6 +252,7 @@ class FakeStream:
         self.available = True
         self.access_token = None
         self.dynamic_stream_settings = SimpleNamespace(preload_stream=preload)
+        self.pyav_options = {}
         self._outputs = {}
         self._callback = None
         self.log = []                            # what was done to it, in order
@@ -998,7 +999,8 @@ async def test_still_starts_capture_then_stops_it_and_puts_the_light_back(hass):
                AsyncMock(return_value=b"jpeg-1")) as grab:
         assert await cam.async_camera_image() == b"jpeg-1"
     grab.assert_awaited_once()
-    assert grab.await_args.args[1] == "http://1.2.3.4:18088/flv"
+    assert grab.await_args.args[1] == (
+        "-probesize 32768 -analyzeduration 1000000 -i http://1.2.3.4:18088/flv")
     sent = [(c.args[0], c.kwargs) for c in coord.async_send_command.await_args_list]
     assert sent[-3:] == [("camera_start", {}), ("camera_stop", {}), ("light", {"on": False})]
 
@@ -1088,3 +1090,40 @@ async def test_still_keeps_capture_for_a_viewer_who_arrived_meanwhile(hass):
         assert await cam.async_camera_image() == b"jpeg-1"
     sent = [c.args[0] for c in coord.async_send_command.await_args_list]
     assert "camera_stop" not in sent[sent.index("camera_start"):] and "light" not in sent
+
+
+# -- Opening the stream: FFmpeg's default probe reads the printer's HTTP-FLV stream for
+# 15 s before it gives a packet; a short one opens it in about a second.
+
+
+async def test_the_stream_opens_the_printer_feed_with_a_short_probe(rig):
+    stream = await rig.cam.async_create_stream()
+    assert stream.pyav_options["probesize"] == "32768"
+    assert stream.pyav_options["analyzeduration"] == "1000000"
+
+
+def test_only_http_sources_get_the_short_probe():
+    from custom_components.anycubic.camera import _ffmpeg_input
+    assert _ffmpeg_input("rtsp://printer.local:8554/live") == "rtsp://printer.local:8554/live"
+    assert _ffmpeg_input("http://printer.local:18088/live/a b").endswith("-i 'http://printer.local:18088/live/a b'")
+
+
+async def test_a_still_asked_with_live_view_comes_from_the_stream(hass):
+    """A card asks for a still and for live view at once. When live view's kick has the
+    lock first, the still must not kick again (stopping the capture under the stream)
+    nor open a second reader: the printer serves one at a time."""
+    cam, coord = await _still_camera(hass)
+    stream = FakeStream("http://1.2.3.4:18088/flv")
+    stream.async_get_image = AsyncMock(return_value=b"from-stream")
+
+    async with cam._kick_lock:                         # live view's kick, under way
+        still = hass.async_create_task(cam.async_camera_image())
+        await asyncio.sleep(0)
+        await cam._async_kick()
+        stream.add_provider("hls")
+        cam.stream = stream
+    with patch("custom_components.anycubic.camera.ffmpeg.async_get_image", AsyncMock()) as grab:
+        assert await still == b"from-stream"
+    grab.assert_not_awaited()
+    sent = [c.args[0] for c in coord.async_send_command.await_args_list]
+    assert sent.count("camera_start") == 1 and "camera_stop" not in sent[sent.index("camera_start"):]
