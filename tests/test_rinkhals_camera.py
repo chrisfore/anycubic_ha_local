@@ -177,7 +177,9 @@ async def test_the_form_strings_exist_in_both_files():
         # Only the slicer option has a line of help (see test_config_flow.py).
         assert "description" not in step and list(step["data_description"]) == ["slicer_api"]
         assert strings["selector"]["camera_source"]["options"] == {
-            "printer": "Printer camera", "rinkhals": "Rinkhals camera"}
+            "printer": "Printer camera",
+            "printer_mjpeg": "Printer camera, quick to start (MJPEG)",
+            "rinkhals": "Rinkhals camera"}
 
 
 # ------------------------------------------------- which camera there is

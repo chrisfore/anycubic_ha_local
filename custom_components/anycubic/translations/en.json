@@ -46,6 +46,7 @@
     "camera_source": {
       "options": {
         "printer": "Printer camera",
+        "printer_mjpeg": "Printer camera, quick to start (MJPEG)",
         "rinkhals": "Rinkhals camera"
       }
     }

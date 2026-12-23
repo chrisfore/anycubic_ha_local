@@ -27,6 +27,7 @@ from .anycubic_local.exceptions import HandshakeError
 from .anycubic_local.handshake import HandshakeResult, do_handshake
 from .const import (
     CAMERA_SOURCE_PRINTER,
+    CAMERA_SOURCE_PRINTER_MJPEG,
     CAMERA_SOURCE_RINKHALS,
     CONF_CAMERA_SOURCE,
     CONF_DOOR_SENSOR,
@@ -249,12 +250,13 @@ class AnycubicOptionsFlow(_OptionsFlowBase):
                 options.pop(CONF_SLICER_API, None)
             return self.async_create_entry(title="", data=options)
         current = entry.options.get(CONF_CAMERA_SOURCE, CAMERA_SOURCE_PRINTER)
-        # A choice of two, named in strings.json. Nothing is typed here: the feed's
+        # A choice of three, named in strings.json. Nothing is typed here: the feed's
         # address is built from the printer's own (see rinkhals_camera.py).
         fields = {
             vol.Required(CONF_CAMERA_SOURCE, default=current): SelectSelector(
                 SelectSelectorConfig(
-                    options=[CAMERA_SOURCE_PRINTER, CAMERA_SOURCE_RINKHALS],
+                    options=[CAMERA_SOURCE_PRINTER, CAMERA_SOURCE_PRINTER_MJPEG,
+                             CAMERA_SOURCE_RINKHALS],
                     translation_key=CONF_CAMERA_SOURCE)),
             # The OctoPrint-compatible API for this printer (octoprint.py): off unless
             # turned on, so a printer never used with a slicer exposes nothing new.
