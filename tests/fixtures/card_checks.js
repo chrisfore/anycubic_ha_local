@@ -43,7 +43,7 @@ function home(change) {
   };
   h.callService = (domain, action, data, target) => {
     h.done.push([domain + "." + action, target.entity_id, data]);
-    return h.refuse ? Promise.reject(h.refuse) : Promise.resolve({});
+    return h.refuse ? Promise.reject(h.refuse) : wait(h.slow || 0);
   };
   return h;
 }
@@ -106,7 +106,9 @@ const checks = {
       && !c.$("cam").hidden && c.$("source").textContent.includes("Printer camera");
   },
   async "takes no camera address but Home Assistant's own"() {
-    const c = await card(home((d) => { d.camera.url = "https://elsewhere.example/x"; }));
+    /* One that would load: a foreign address that fails is taken out anyway. */
+    const pixel = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+    const c = await card(home((d) => { d.camera.url = pixel; }));
     return c.$("cam").hidden && !c.$("cam").getAttribute("src");
   },
   async "asks for the printer it is set to"() {
@@ -187,6 +189,28 @@ const checks = {
     await wait(1000);
     return waited && c.h.done.length === 1 && same(c.last(), ["number.set_value", "number.p_fan", { value: 70 }]);
   },
+  async "sends a correction, whatever the last status said"() {
+    const c = await card(home());
+    c.h.slow = 1500;
+    const input = c.number("Nozzle target").querySelector("input");
+    await type(input, "300");
+    await type(input, "220");
+    await wait(300);
+    return same(c.h.done.map((d) => d[2].value), [300, 220]);
+  },
+  async "shows the printer's number again after one is typed and put back"() {
+    const c = await card(home());
+    const input = c.number("Nozzle target").querySelector("input");
+    input.focus();
+    input.value = "2";
+    input.dispatchEvent(new Event("input"));
+    input.value = "220°";
+    input.dispatchEvent(new Event("input"));
+    input.dispatchEvent(new Event("blur"));
+    c.h.change = (d) => { d.status.more.numbers[0].value = 0; };
+    await wait(3200);
+    return input.value === "0°" && c.h.done.length === 0;
+  },
   async "refuses a number out of range itself"() {
     const c = await card(home());
     await type(c.number("Nozzle target").querySelector("input"), "400");
@@ -265,6 +289,25 @@ const checks = {
     await wait(400);
     return quiet && c.h.asked.length > asked && c.$("name").textContent === "My printer";
   },
+  async "leaves nothing of the old view behind when it is put back"() {
+    const c = await card(home());
+    const root = c.node.shadowRoot;
+    let kept = 0;
+    const add = root.addEventListener;
+    root.addEventListener = function () { kept += 1; return add.apply(this, arguments); };
+    for (let round = 0; round < 3; round += 1) {
+      c.node.remove();
+      await wait(20);
+      place.appendChild(c.node);
+      await wait(50);
+    }
+    await wait(300);
+    /* Escape closes the large video all the same. */
+    await c.press(c.$("zoom"));
+    const open = !c.$("viewer").hidden;
+    c.$("zoom").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    return kept === 0 && open && c.$("viewer").hidden;
+  },
   async "stays as it is when the dashboard moves it"() {
     const c = await card(home());
     const before = c.host();
@@ -283,10 +326,12 @@ const checks = {
   async "refuses settings it does not know"() {
     const node = document.createElement("anycubic-printer-card");
     let refused = 0;
-    [{ look: "pink" }, { device: 3 }].forEach((config) => {
+    [{ look: "pink" }, { look: "constructor" }, { device: 3 }].forEach((config) => {
       try { node.setConfig(config); } catch (error) { refused += 1; }
     });
-    return refused === 2;
+    node.setConfig({ look: "" });
+    node.setConfig({ look: null, device: null });
+    return refused === 3;
   },
   async "keeps its styles to itself"() {
     const plain = document.createElement("button");

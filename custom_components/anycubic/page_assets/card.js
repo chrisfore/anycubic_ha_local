@@ -72,7 +72,7 @@ __VIEW_JS__
     }
 
     setConfig(config) {
-      if (config.look !== undefined && !LOOK_NAMES[config.look]) {
+      if (config.look && !Object.keys(LOOK_NAMES).includes(config.look)) {
         throw new Error("The look must be mountain, dials or basic.");
       }
       if (config.device !== undefined && config.device !== null && typeof config.device !== "string") {

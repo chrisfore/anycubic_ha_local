@@ -449,7 +449,8 @@
     cameraWindow($("cam").getAttribute("src"));
     viewer(false);
   });
-  root.addEventListener("keydown", function (event) {
+  /* In a card on the view itself: what is around it outlives it, and would keep it. */
+  (root === document ? document : host).addEventListener("keydown", function (event) {
     if (event.key === "Escape") { viewer(false); }
   });
 
@@ -795,6 +796,8 @@
       }
       want(f, value, 0);
     });
+    /* Put back as it was, there is no change. */
+    f.input.addEventListener("blur", function () { f.typing = false; });
     f.input.addEventListener("keydown", function (event) {
       if (event.key === "Enter" && !event.repeat) { f.input.blur(); }
     });
@@ -817,7 +820,7 @@
     f.timer = window.setTimeout(function () {
       f.timer = 0;
       if (stopped) { return; }
-      if (value === f.entry.value) { f.wanted = null; showNumber(f); return; }
+      /* Sent even when the last status has this value: another may be on its way. */
       slowpost("api/anycubic/number", { key: f.key, value: value }).then(function (taken) {
         /* Refused: back to what the printer has, unless another number is on its way. */
         if (!taken && !f.timer && f.wanted === value) { f.wanted = null; }

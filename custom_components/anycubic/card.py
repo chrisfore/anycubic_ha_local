@@ -84,7 +84,7 @@ def _number(value) -> float | int | None:
     """A state or an attribute as a number; None for what is not one."""
     try:
         value = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if value != value or abs(value) > 1_000_000:
         return None
@@ -95,15 +95,20 @@ def _usable(state: State | None) -> bool:
     return state is not None and state.state != STATE_UNAVAILABLE
 
 
+def _unit(state: State) -> str:
+    unit = state.attributes.get("unit_of_measurement")
+    return unit if isinstance(unit, str) else ""
+
+
 def _number_document(key: str, label: str, state: State, *, job: bool) -> dict | None:
     low, high, step = (_number(state.attributes.get(name)) for name in ("min", "max", "step"))
     if low is None or high is None or not step:
         return None
-    unit = state.attributes.get("unit_of_measurement")
+    unit = _unit(state)
     return {"key": key, "label": label, "value": _number(state.state),
             "min": low, "max": high, "step": step,
             "unit": {UnitOfTemperature.CELSIUS: "°", UnitOfTemperature.FAHRENHEIT: "°F"}.get(
-                unit, unit or ""),
+                unit, unit),
             # The printer takes a fan's setting only during a job.
             "available": _usable(state) and (job or key in ("nozzle_target", "bed_target"))}
 
@@ -126,7 +131,7 @@ def _more_document(hass: HomeAssistant, coordinator: AnycubicCoordinator, ids: d
         "bed": {"available": _usable(state("bed_clear"))} if admin and "bed_clear" in ids else None,
         "again": admin and _usable(state("print_again")),
         "filament": "" if grams is None else
-        f"{grams:.1f} {fed.attributes.get('unit_of_measurement', '')}".strip(),
+        f"{grams:.1f} {_unit(fed)}".strip(),
         "note": f"Bed cool-down: {words}" if words else "",
     }
 

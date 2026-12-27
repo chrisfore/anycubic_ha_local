@@ -209,6 +209,27 @@ async def test_a_camera_the_user_may_not_see_is_left_out(someone, hass_read_only
     assert answer["success"] is True and answer["result"]["camera"]["url"] is None
 
 
+async def test_with_every_entity_gone_only_an_administrator_gets_an_answer(ws, someone):
+    registry = er.async_get(ws.hass)
+    for entry in list(registry.entities.values()):
+        registry.async_remove(entry.entity_id)
+    answer = await someone.ask()
+    assert answer["success"] is False and answer["error"]["code"] == "unauthorized"
+
+
+@pytest.mark.parametrize("junk", [
+    {"min": 10 ** 400, "max": 320, "step": 5}, {"min": 0, "max": "x", "step": 5}, {},
+    {"min": 0, "max": 320, "step": 5, "unit_of_measurement": ["a"]},
+    {"min": float("nan"), "max": 320, "step": 5}])
+async def test_junk_attributes_are_not_an_error(ws, junk):
+    ws.hass.states.async_set(_entity(ws.hass, "nozzle_target"), "220", junk)
+    ws.hass.states.async_set(_entity(ws.hass, "filament_used"), "1.5",
+                             {"unit_of_measurement": ["g"]})
+    more = (await ws.ask())["result"]["status"]["more"]
+    assert all(isinstance(number["unit"], str) for number in more["numbers"])
+    assert more["filament"] == "1.5"
+
+
 # --- the script --------------------------------------------------------------------------------
 
 
