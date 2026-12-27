@@ -8,6 +8,7 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, Sen
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import PERCENTAGE, UnitOfMass
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .anycubic_local.const import JOB_PHASES, PAUSED_PHASES
@@ -222,13 +223,45 @@ class AnycubicAceSlotSensor(AnycubicAceEntity, SensorEntity):
 
 
 class AnycubicAceSlotRemainingSensor(AnycubicAceSlotSensor):
-    """The filament left in a slot, for history and automations (issue #30)."""
+    """The filament left in a slot, for history and automations (issue #30).
+
+    Hidden while the ACE has no number for the slot: most spools have no tag it can read, and
+    the sensor would only ever say "unknown". It keeps its history and comes back by itself.
+    """
 
     _attr_translation_key = "ace_slot_remaining"
     _attr_native_unit_of_measurement = PERCENTAGE
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_icon = "mdi:printer-3d-nozzle-outline"
     _key = "slot_{n}_remaining"
+    _was_known: bool | None = None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._async_show_or_hide()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self._async_show_or_hide()
+        super()._handle_coordinator_update()
+
+    @callback
+    def _async_show_or_hide(self) -> None:
+        """Hide or show the entity when the slot loses or gets its number, and only then:
+        between the two, whatever the user set stays."""
+        if self._box is None or not self._box.slots:
+            return
+        known = self.native_value is not None
+        if known is self._was_known:
+            return
+        self._was_known = known
+        registry = er.async_get(self.hass)
+        entry = registry.async_get(self.entity_id)
+        if entry is None or entry.hidden_by is er.RegistryEntryHider.USER:
+            return
+        hidden_by = None if known else er.RegistryEntryHider.INTEGRATION
+        if entry.hidden_by is not hidden_by:
+            registry.async_update_entity(self.entity_id, hidden_by=hidden_by)
 
     @property
     def native_value(self):

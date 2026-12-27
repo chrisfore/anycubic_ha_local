@@ -423,8 +423,8 @@ The ACE updates every 30 seconds. Everything else updates right away.
 ACE 2 Pro measures how much filament moves for each turn of the tag on the spool: a full spool gives
 more per turn than an almost empty one. So it needs a spool with a tag the ACE can read, and it can
 be off with a tangled or non-standard spool. Without such a tag, or when you set the slot by hand,
-the sensor says unknown; some units do not send the percent at all. Put a new spool in while the
-printer is idle: during a print the ACE can keep showing the old one.
+there is no percent, and the sensor is hidden until there is one; some units never send it. Put a
+new spool in while the printer is idle: during a print the ACE can keep showing the old one.
 
 ## Print events and notifications
 

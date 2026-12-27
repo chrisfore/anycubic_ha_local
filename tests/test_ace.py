@@ -843,3 +843,57 @@ async def test_the_filament_left_has_its_own_sensor(hass):
     # The page and the card show the same, and never a 0 % that only means "not known".
     slots = _box_document(coord, coord.data.ace[0])["slots"]
     assert [slot["remaining"] for slot in slots] == [52, None, None]
+
+
+async def test_a_percent_the_ace_does_not_know_is_hidden(hass):
+    """The sensor is out of sight while there is no number, and back when there is one."""
+    from homeassistant.helpers import entity_registry as er
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="SER-1", data={"host": "1.2.3.4"})
+    entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    ids = [f"sensor.ace_2_slot_{n}_remaining" for n in (1, 2, 3, 4)]
+
+    def hidden():
+        return [registry.async_get(i).hidden_by for i in ids]
+
+    async def report(*percents):
+        coord._apply("multiColorBox", {"multi_color_box": [{"id": 0, "loaded_slot": -1, "slots": [
+            _slot(index=i, consumables_percent=p) for i, p in enumerate(percents)]}]})
+        await hass.async_block_till_done()
+
+    ours, user = er.RegistryEntryHider.INTEGRATION, er.RegistryEntryHider.USER
+    with patch("custom_components.anycubic.do_handshake", return_value=HS), \
+         patch("custom_components.anycubic.coordinator.mqtt_mod.AnycubicMqtt", FakeTransport):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        coord = entry.runtime_data
+        # Nothing reported yet: nothing is decided.
+        assert hidden() == [None] * 4
+        # A report without the slots says nothing about them either.
+        coord._apply("multiColorBox", {"multi_color_box": [{"id": 0, "temp": 30}]})
+        await hass.async_block_till_done()
+        assert hidden() == [None] * 4
+        # Slot 4 is not in the report at all.
+        await report(52, 0, 0)
+        assert hidden() == [None, ours, ours, ours]
+        # The slot itself stays in sight.
+        assert registry.async_get("sensor.ace_2_slot_2").hidden_by is None
+        # A tagged spool goes in, another comes out.
+        await report(0, 100, 0, 0)
+        assert hidden() == [ours, None, ours, ours]
+        assert hass.states.get(ids[1]).state == "100"
+        # Shown again by the user: the next report with nothing new leaves it.
+        registry.async_update_entity(ids[2], hidden_by=None)
+        # Hidden by the user: a percent does not bring it back, nor does losing it take it over.
+        registry.async_update_entity(ids[3], hidden_by=user)
+        await report(0, 100, 0, 80)
+        assert hidden() == [ours, None, None, user]
+        await report(0, 100, 0, 0)
+        assert hidden() == [ours, None, None, user]
+        # Hidden across a reload, and still brought back by a percent.
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        coord = entry.runtime_data
+        assert hidden() == [ours, None, None, user]
+        await report(60, 100, 0, 0)
+        assert hidden() == [None, None, ours, user]
