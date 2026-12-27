@@ -1,0 +1,76 @@
+<div class="wrap">
+  <div class="stage">
+    <canvas id="scene" aria-hidden="true"></canvas>
+    <header>
+      <h1 id="name">Printer</h1>
+      <span class="pill offline" id="pill">Loading</span>
+      <span class="file" id="file"></span>
+      <div class="capsule looks" role="group" aria-label="Look">
+        <span class="thumb"></span>
+        <button type="button" id="look-mountain" aria-pressed="true">Mountain</button>
+        <button type="button" id="look-dials" aria-pressed="false">Dials</button>
+        <button type="button" id="look-basic" aria-pressed="false">Basic</button>
+      </div>
+    </header>
+    <div class="message" id="message" role="alert" hidden></div>
+    <div class="percent" id="percent"></div>
+    <progress id="bar" max="100" value="0" aria-label="Progress" hidden></progress>
+    <dl class="times" id="times" hidden>
+      <div><dt>Time left</dt><dd id="left">&ndash;</dd></div>
+      <div><dt>Elapsed</dt><dd id="elapsed">&ndash;</dd></div>
+      <div id="layer-box" hidden><dt>Layer</dt><dd id="layer"></dd></div>
+      <div id="filament-box" hidden><dt>Filament</dt><dd id="filament"></dd></div>
+    </dl>
+  </div>
+
+  <div class="side">
+    <button type="button" class="frame" id="zoom" aria-label="Open the video large" disabled><span id="camnote">Loading the camera</span><img id="cam" alt="Live camera" hidden></button>
+
+    <section class="speed off" id="speed" hidden>
+      <h2>Print speed</h2>
+      <div class="capsule" id="speeds" role="group" aria-label="Print speed">
+        <span class="thumb"></span>
+        <button type="button" id="speed-silent" aria-pressed="false" disabled><strong>Silent</strong><em></em></button>
+        <button type="button" id="speed-standard" aria-pressed="false" disabled><strong>Standard</strong><em></em></button>
+        <button type="button" id="speed-sport" aria-pressed="false" disabled><strong>Sport</strong><em></em></button>
+      </div>
+      <p class="note" id="speed-note" role="status"></p>
+    </section>
+
+    <section class="temps" aria-label="Temperatures">
+      <div class="t"><span>Nozzle</span><b id="nozzle">&ndash;</b><small id="nozzle-target"></small><i><u id="nozzle-bar"></u></i></div>
+      <div class="t"><span>Bed</span><b id="bed">&ndash;</b><small id="bed-target"></small><i><u id="bed-bar"></u></i></div>
+      <div class="t" id="chamber-box" hidden><span>Chamber</span><b id="chamber">&ndash;</b><small id="chamber-target"></small><i><u id="chamber-bar"></u></i></div>
+    </section>
+
+    <div class="buttons" id="controls">
+      <button type="button" id="pause" disabled>Pause</button>
+      <button type="button" id="again" hidden>Print again</button>
+      <button type="button" class="stop" id="stop" disabled>Stop</button>
+      <button type="button" class="lightctl" id="light" aria-pressed="false" aria-label="Light" hidden><span>Light</span><span class="switch"></span></button>
+    </div>
+
+    <div class="buttons askbox" id="confirm" hidden>
+      <div class="ask">Stop this print?</div>
+      <button type="button" class="stop" id="stop-yes">Stop</button>
+      <button type="button" id="stop-no">Keep printing</button>
+    </div>
+
+    <div class="buttons askbox" id="sure" hidden>
+      <div class="ask" id="sure-text"></div>
+      <button type="button" id="sure-yes"></button>
+      <button type="button" id="sure-no">Cancel</button>
+    </div>
+
+    <div class="stack" id="aces" hidden></div>
+
+    <section class="more" id="more" aria-label="Targets, fans and bed" hidden></section>
+    <p class="cool" id="cool" hidden></p>
+
+    <footer>Anycubic Local Control &middot; Home Assistant &middot; updates every few seconds<span id="source"></span></footer>
+  </div>
+</div>
+<div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-label="Live camera" hidden>
+  <button type="button" id="viewer-window">Open in a separate window</button>
+  <button type="button" id="viewer-close">Close</button>
+</div>

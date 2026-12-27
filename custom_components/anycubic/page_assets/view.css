@@ -1,0 +1,347 @@
+  /* Three looks, one page: Mountain (dark) as written here, Dials (light) under body.dials,
+     and Basic (flat, still, light or dark as the computer is) under body.basic. The video is never drawn over. */
+  :root { --navy: #021742; --surface: #0a2357; --night: #010d27; --slate: #4a5878; --mist: #a9b7d6;
+          --field: #f2f5fa; --red: #ee2a24; --deepred: #d50303;
+          --ink: #fff; --dim: var(--mist); --hot: #ff5a4f; --ring: #fff; --off: var(--slate);
+          --on: #fff; --knob: var(--navy); --tall: 50px; --head: "Barlow Condensed", "Arial Narrow", sans-serif; }
+  body.dials { --ink: var(--navy); --dim: var(--slate); --hot: var(--deepred);
+          --ring: var(--navy); --off: var(--mist); --on: var(--navy); --knob: #fff; }
+  * { box-sizing: border-box; min-width: 0; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; min-height: 100%; }
+  body { font: 15px/1.4 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         color: var(--ink); background: var(--navy); color-scheme: dark; overflow-x: hidden; }
+  body.dials { background: linear-gradient(#fff, #f2f5fa 40%, #d4dae8) fixed; color-scheme: light; }
+  h1, h2, dl, dd, p { margin: 0; }
+  h1, h2, dt, dd, button, strong, .t span, .t b, .pill, .step span, .ask, .n, .tag { font-family: var(--head); }
+  h1, h2, dt, button, strong, .t span, .pill, .ask { text-transform: uppercase; letter-spacing: .03em; }
+  h1 { font-size: 27px; font-weight: 800; line-height: 1; }
+  h2 { font-size: 18px; font-weight: 800; line-height: 1.2; }
+  :focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
+
+  /* Buttons: raised silver, and raised red for a stop. All one height (--tall), in rows of
+     three equal columns: the speeds, Pause / Stop / Light, and the drying row line up. */
+  button { font-size: 18px; font-weight: 600; line-height: 1.1; height: var(--tall); padding: 0 10px; white-space: nowrap; border: 0;
+           border-radius: 12px; cursor: pointer; color: var(--navy);
+           background: linear-gradient(#fff, #d4dae8);
+           box-shadow: 0 1px #fff inset, 0 3px 7px rgba(0, 0, 0, .35), 0 0 0 1px rgba(0, 0, 0, .15);
+           transition: opacity .2s .2s, transform .08s; }
+  button:active { transform: translateY(1px); }
+  button:disabled { opacity: .4; cursor: default; transform: none; }
+  button.stop { color: #fff; background: linear-gradient(var(--red), var(--deepred)); }
+
+  /* --- where things stand, Mountain --- */
+  .wrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+  .stage { position: sticky; top: 0; align-self: start; height: 100vh; min-height: 600px; overflow: hidden;
+           display: flex; flex-direction: column; }
+  #scene { position: absolute; left: 0; top: 0; width: 100%; height: 100%; cursor: grab; touch-action: pan-y; }
+  #scene:active { cursor: grabbing; }
+  header, .times, .message { position: relative; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 22px 30px 0; pointer-events: none; }
+  .file { order: 3; width: 100%; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .looks { margin-left: auto; pointer-events: auto; }
+  .message { margin: 14px 30px 0; }
+  .times { margin-top: auto; padding: 0 30px 24px; display: flex; flex-wrap: wrap; gap: 10px 38px; pointer-events: none; }
+  .side { background: var(--night); min-height: 100vh; display: flex; flex-direction: column; gap: 17px; padding-bottom: 12px; }
+  .side > * { margin: 0 22px; }
+  .side > .frame { margin: 0; }
+  /* The drawing has a third of the width, the video the rest; the controls under it, side by
+     side where there is room. --under: how much of the window they need. */
+  body.mountain .wrap:not(.narrow) > .side > .frame { max-height: max(300px, calc(100vh - var(--under, 345px))); }
+  body.mountain .wrap:not(.narrow) .times { gap: 10px 22px; }
+  body.mountain .wrap:not(.narrow) dd { font-size: 27px; }
+  body.mountain .wrap:not(.mid) > .side { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 28px;
+           grid-template-rows: repeat(7, auto) 1fr; padding: 0 22px 12px; }
+  body.mountain .wrap:not(.mid) > .side > * { margin: 0; grid-column: 1; }
+  body.mountain .wrap:not(.mid) > .side > .frame { grid-column: 1 / 3; width: calc(100% + 44px); margin: 0 -22px; }
+  body.mountain .wrap:not(.mid) > .side > #aces { grid-area: 2 / 2 / 7 / 3; }
+  body.mountain .wrap:not(.mid) > .side > .more, body.mountain .wrap:not(.mid) > .side > .cool,
+  body.mountain .wrap:not(.mid) > .side > footer { grid-column: 1 / 3; align-self: end; }
+  /* Until the first answer says which look: only the header. */
+  #scene, .side, .looks { transition: opacity .5s; }
+  body:not(.mountain):not(.dials):not(.basic) #scene, body:not(.mountain):not(.dials):not(.basic) .side,
+  body:not(.mountain):not(.dials):not(.basic) .looks { opacity: 0; }
+
+  .pill { font-size: 20px; font-weight: 600; line-height: 1; color: var(--ink); }
+  .pill.offline { color: var(--dim); }
+  .pill.paused, .pill.error { color: var(--hot); }
+  .message { padding: 10px 14px; border-radius: 10px; font-size: 14px; color: #fff; background: var(--night);
+             border-left: 5px solid var(--red); }
+  dt { color: var(--dim); font-size: 16px; font-weight: 600; line-height: 1.1; }
+  dd { font-size: 34px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+  .percent { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  /* No drawing in this browser: the number itself. */
+  .flat .percent { position: static; width: auto; height: auto; clip-path: none; padding: 0 30px;
+                   font: 800 120px/1 var(--head); }
+  .flat #scene { display: none; }
+
+  /* --- the video: nothing on top of it; a click opens it large --- */
+  .frame { display: grid; place-items: center; width: 100%; height: auto; aspect-ratio: 16 / 9; padding: 0; overflow: hidden;
+           border-radius: 0; box-shadow: none; background: #0b1220; color: var(--mist); cursor: zoom-in;
+           font: 14px Inter, system-ui, sans-serif; text-transform: none; letter-spacing: 0; }
+  .frame:disabled { opacity: 1; cursor: default; }
+  .frame:active { transform: none; }
+  .frame img { grid-area: 1 / 1; width: 100%; height: 100%; object-fit: contain; display: block; }
+  .viewer { position: fixed; z-index: 30; left: 0; top: 0; width: 100%; height: 100%; background: var(--night);
+            display: flex; align-items: flex-end; justify-content: center; gap: 12px; padding: 11px; border: 0; }
+  .viewer button { width: 230px; }
+  body.big { overflow: hidden; }
+  body.big.mountain .wrap .side > .frame { max-height: none !important; margin: 0 !important; width: 100% !important; }
+  body.big .side > .frame, body.big.dials .frame { position: fixed; z-index: 31; left: 0; top: 0; margin: 0; width: 100%;
+            height: calc(100% - 72px); aspect-ratio: auto; border-radius: 0; box-shadow: none; cursor: zoom-out; }
+
+  /* --- the capsule switches: print speed, and the look --- */
+  .capsule { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); background: var(--navy);
+             border-radius: 42px; padding: 6px;
+             box-shadow: inset 0 3px 8px var(--night), 0 0 0 1px rgba(169, 183, 214, .28); }
+  .capsule button { position: relative; padding: 0; border-radius: 36px; background: none; box-shadow: none;
+                    color: var(--mist); transition: color .3s; }
+  .capsule button:active { transform: none; }
+  .capsule button:disabled { opacity: 1; }
+  .thumb { position: absolute; top: 6px; bottom: 6px; left: 6px; border-radius: 36px;
+           background: radial-gradient(circle at 50% 18%, #fff, #d4dae8 50%, #a9b7d6); box-shadow: 0 4px 9px rgba(0, 0, 0, .7);
+           transition: transform .5s cubic-bezier(.3, 1.5, .5, 1), opacity .3s; }
+  .capsule button[aria-pressed="true"] { color: var(--navy); }
+  #speeds { margin-top: 8px; }
+  #speeds .thumb { width: calc((100% - 12px) / 3); opacity: 0; }
+  #speeds.silent .thumb, #speeds.standard .thumb, #speeds.sport .thumb { opacity: 1; }
+  #speeds.standard .thumb { transform: translateX(100%); }
+  #speeds.sport .thumb { transform: translateX(200%); }
+  #speeds strong { display: block; font-size: 20px; font-weight: 800; line-height: 1.05; }
+  #speeds em { display: block; font-style: normal; font-size: 15px; line-height: 1.1; }
+  #speeds em:empty { display: none; }
+  #speeds.sport #speed-sport { color: var(--deepred); }
+  #speeds button.wait { color: #ff5a4f; animation: wait .45s infinite alternate; }
+  @keyframes wait { to { color: #fff; } }
+  .speed.off .capsule { opacity: .5; }
+  .note { font-size: 13px; color: var(--dim); min-height: 21px; padding: 3px 0 0 14px; }
+  .side .note { margin-bottom: -9px; }
+  .looks .thumb { width: calc((100% - 8px) / 3); top: 4px; bottom: 4px; left: 4px; }
+  .looks { padding: 4px; }
+  .looks button { height: 30px; width: 84px; font-size: 15px; }
+  body.dials .looks .thumb { transform: translateX(100%); }
+  body.basic .looks .thumb { transform: translateX(200%); }
+
+  .temps { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 14px; }
+  .t span { display: block; color: var(--dim); font-size: 16px; font-weight: 600; line-height: 1.1; }
+  .t b { display: block; font-size: 38px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+  .t small { display: block; font-size: 13px; color: var(--dim); min-height: 18px; white-space: nowrap; }
+  .t i { display: block; height: 4px; background: var(--surface); }
+  .t i > u { display: block; height: 100%; width: 0; background: #fff; }
+
+  .buttons { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; }
+  .buttons.askbox { grid-auto-flow: row; grid-template-columns: 1fr 1fr; background: var(--navy); color: #fff; padding: 12px;
+             border-radius: 12px; }
+  .ask { grid-column: 1 / -1; font-size: 19px; font-weight: 800; }
+  button.lightctl { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  button.switch, .lightctl .switch { flex: none; position: relative; width: 40px; height: 24px; padding: 0;
+             border-radius: 12px; box-shadow: none; background: var(--off); transition: background .2s; }
+  button.switch::after, .lightctl .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px;
+             border-radius: 50%; background: #fff; transition: transform .2s; }
+  button.switch[aria-pressed="true"] { background: var(--on); }
+  button.switch[aria-pressed="true"]::after { transform: translateX(16px); background: var(--knob); }
+  /* The light's switch is on a silver button, in Mountain and Dials. */
+  .lightctl .switch { background: var(--mist); }
+  .lightctl[aria-pressed="true"] .switch { background: var(--navy); }
+  .lightctl[aria-pressed="true"] .switch::after { transform: translateX(16px); }
+
+  /* --- ACE units --- */
+  .stack { display: grid; gap: 24px; align-content: start; }
+  .ace .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; }
+  .ace .meta { color: var(--dim); font-size: 14px; }
+  .slots { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px 8px; margin: 12px 0 8px; }
+  .slot { text-align: center; color: var(--dim); font-size: 13px; line-height: 1.25; position: relative; }
+  .slot strong { display: block; font-size: 17px; font-weight: 600; line-height: 1.2; overflow: hidden; text-overflow: ellipsis;
+                 white-space: nowrap; }
+  .slot .pct { display: block; }
+  .slot .n { position: absolute; left: 0; right: 0; top: 15px; height: 20px; z-index: 1; font-size: 14px; font-weight: 600;
+             line-height: 20px; color: var(--mist); }
+  /* The spool: its filament's color, the used part covered (--left: percent left on it). */
+  .sw { display: block; position: relative; width: 50px; height: 50px; margin: 0 auto 5px; border-radius: 50%;
+        background-image: conic-gradient(transparent calc(var(--left, 100) * 1%), var(--surface) 0);
+        box-shadow: 0 0 0 1.5px rgba(169, 183, 214, .55); }
+  .sw::after { content: ""; position: absolute; left: 14px; top: 14px; width: 22px; height: 22px; border-radius: 50%;
+               background: var(--night); box-shadow: 0 0 0 1.5px rgba(169, 183, 214, .55); }
+  .sw.none { background-image: none; box-shadow: none; border: 1.5px dashed var(--slate); }
+  .sw.none::after { box-shadow: none; left: 12px; top: 12px; }
+  .slot.loaded strong { color: var(--ink); }
+  .slot.loaded .sw { box-shadow: 0 0 0 3px var(--night), 0 0 0 5px #fff; }
+  .tag { display: block; font-size: 14px; font-weight: 800; letter-spacing: .04em; color: var(--hot); }
+  .acectl { display: grid; gap: 6px; }
+  .ctlrow { display: flex; align-items: center; gap: 12px; }
+  body.basic .ctlrow .grow { flex: 1; }
+  .ctlrow.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 4px; }
+  .step { display: flex; align-items: center; justify-content: space-between; height: var(--tall); border-radius: 12px; background: var(--navy); color: #fff;
+          box-shadow: inset 0 2px 5px var(--night), 0 0 0 1px rgba(169, 183, 214, .28); }
+  .step button { flex: none; width: 34px; padding: 0; font-size: 22px; background: none; box-shadow: none; color: #fff; }
+  .step span { text-align: center; font-size: 20px; font-weight: 800; }
+  .typed { padding: 0 12px; gap: 6px; cursor: text; }
+  .typed:focus-within { outline: 3px solid var(--ring); outline-offset: 2px; }
+  .typed input { flex: 1; width: 100%; height: 100%; padding: 0; border: 0; outline: 0; background: none; color: inherit;
+                 font: 800 20px var(--head); font-variant-numeric: tabular-nums; }
+  .typed small { flex: none; font-size: 13px; opacity: .75; }
+  button.small { grid-column: 3; padding: 0 4px; }
+
+  /* --- what only the dashboard card shows: targets, fans, the bed --- */
+  .more { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .more .f > span { display: block; margin-bottom: 5px; color: var(--dim); font: 600 16px/1.1 var(--head); text-transform: uppercase;
+                    letter-spacing: .03em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .more .f > button { width: 100%; padding: 0 4px; }
+  .more .step input { flex: 1; width: 100%; height: 100%; padding: 0; border: 0; background: none; color: inherit; text-align: center;
+                      font: 800 20px var(--head); font-variant-numeric: tabular-nums; }
+  .more .step input:disabled { opacity: .4; }
+  .more .step.wait input { color: var(--hot); }
+  .full .more { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .cool { color: var(--dim); font-size: 13px; }
+  body.dials .more { grid-area: 8 / 1 / 9 / 3; margin-top: 18px; }
+  body.dials .cool { grid-area: 9 / 1 / 10 / 3; margin-top: 8px; }
+  body.dials .step.wait input { color: #ff5a4f; }
+  body.basic .more { grid-area: 7 / 1 / 8 / 3; margin-top: 16px; }
+  body.basic .cool { grid-area: 8 / 1 / 9 / 3; margin-top: 8px; }
+  body.basic .more .f > span { font-size: 13px; font-weight: 400; text-transform: none; letter-spacing: 0; }
+  body.basic .more .step input { font-size: 15px; font-weight: 600; }
+  footer { margin-top: auto !important; color: var(--dim); font-size: 12px; text-align: center; }
+
+  /* --- where things stand, Dials --- */
+  body.dials .wrap { max-width: 1500px; margin: 0 auto; padding: 16px 26px 14px; min-height: 100vh;
+        column-gap: 34px; grid-template-columns: minmax(350px, 1fr) minmax(0, 1.45fr); grid-template-rows: repeat(6, auto) 1fr repeat(3, auto); }
+  body.dials .stage, body.dials .side { display: contents; }
+  body.dials .side > * { margin: 0; }
+  body.dials header { grid-area: 1 / 1 / 2 / 3; padding: 0; flex-wrap: nowrap; }
+  body.dials .file { order: 0; width: auto; flex: 1; text-align: right; }
+  body.dials .pill:not(.offline) { color: var(--deepred); }
+  body.dials .message { grid-area: 2 / 1 / 3 / 3; margin: 12px 0 0; }
+  body.dials #scene { position: static; grid-area: 3 / 1 / 4 / 3; height: clamp(330px, 36vw, 540px); cursor: default; }
+  body.dials .frame { position: relative; grid-area: 3 / 1 / 4 / 3; justify-self: center; align-self: start; width: 42%;
+        margin-top: 24px; border-radius: 14px; box-shadow: 0 0 0 6px var(--navy), 0 0 0 8px #fff, 0 16px 30px rgba(0, 0, 0, .3); }
+  body.dials .speed { grid-area: 4 / 1; }
+  body.dials #controls { grid-area: 5 / 1; margin-top: 8px; }
+  body.dials #confirm { grid-area: 6 / 1; margin-top: 12px; }
+  body.dials .times { grid-area: 7 / 1; margin: 18px 0 0; padding: 0; align-self: start; gap: 6px 30px; }
+  body.dials dd { font-size: 26px; }
+  body.dials #aces { grid-area: 4 / 2 / 8 / 3; }
+  body.dials footer { grid-area: 10 / 1 / 11 / 3; padding-top: 16px; }
+  body.dials .percent { grid-area: 1 / 1; }
+  body.dials:not(.flat) .temps { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  body.dials.flat .temps { grid-area: 3 / 1 / 4 / 3; margin-top: calc(24vw + 40px); }
+  body.dials .t i { display: none; }
+  body.dials .slots { gap: 12px 14px; }
+  body.dials .slot { text-align: left; }
+  body.dials .sw { width: 100%; height: 34px; border-radius: 9px;
+        background-image: linear-gradient(rgba(255, 255, 255, .45), rgba(255, 255, 255, 0) 45%, rgba(0, 0, 0, .2)),
+                          linear-gradient(90deg, transparent calc(var(--left, 100) * 1%), var(--navy) 0);
+        box-shadow: inset 0 0 0 4px var(--navy), 0 1px #fff; }
+  body.dials .sw::after { display: none; }
+  body.dials .sw.none { background-image: none; box-shadow: none; }
+  body.dials .slot.loaded .sw { box-shadow: inset 0 0 0 4px var(--navy), 0 0 0 2px var(--field), 0 0 0 4px var(--deepred); }
+  body.dials .slot .n { position: static; display: inline; margin-right: 6px; color: var(--slate); }
+  body.dials .slot strong { display: inline; }
+  body.dials .slot .pct { display: inline; margin-left: 6px; }
+  body.dials .tag { display: inline; margin-left: 6px; }
+
+  /* --- Basic --- */
+  #bar { display: none; }
+  body.basic { --head: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; --tall: 44px;
+        --ink: #1d2329; --dim: #5c6670; --hot: #c22525; --ring: #1a5fb4; --off: #aeb6bf; --on: #1a5fb4; --knob: #fff;
+        --page: #f4f5f7; --card: #fff; --line: #d5dae0; --track: #e3e6ea; --pick: #fff;
+        background: var(--page); color-scheme: light; }
+  @media (prefers-color-scheme: dark) {
+    body.basic { --ink: #e8eaed; --dim: #a3acb5; --hot: #ff7b72; --ring: #78aeed; --off: #59616a; --on: #3584e4;
+          --page: #1e2124; --card: #2a2e33; --line: #454b52; --track: #33383e; --pick: #59616a; color-scheme: dark; }
+  }
+  body.basic *, body.basic *::before, body.basic *::after { transition: none !important; animation: none !important; }
+  body.basic #scene { display: none; }
+  body.basic .wrap { display: block; max-width: 1100px; margin: 0 auto; padding: 16px 20px; }
+  body.basic .stage { position: static; height: auto; min-height: 0; display: block; overflow: visible; }
+  body.basic h1, body.basic h2, body.basic dt, body.basic button, body.basic strong, body.basic .t span, body.basic .pill,
+  body.basic .ask { text-transform: none; letter-spacing: 0; }
+  body.basic h1 { font-size: 20px; font-weight: 600; }
+  body.basic h2 { font-size: 15px; font-weight: 600; }
+  body.basic header { padding: 0; }
+  body.basic .pill { font-size: 15px; }
+  body.basic .message { margin: 12px 0 0; color: var(--ink); background: var(--card); }
+  body.basic .percent:not(:empty) { position: static; width: auto; height: auto; clip-path: none; padding: 0; margin-top: 12px;
+        font: 600 26px/1.2 var(--head); }
+  body.basic #bar { display: block; width: 100%; height: 10px; margin: 4px 0 0; accent-color: var(--on); }
+  body.basic #bar[hidden] { display: none !important; }
+  body.basic .times { padding: 0; margin: 10px 0 0; gap: 6px 32px; }
+  body.basic dt { font-size: 13px; font-weight: 400; }
+  body.basic dd { font-size: 17px; font-weight: 600; line-height: 1.3; }
+  body.basic .side { display: grid; min-height: 0; margin-top: 16px; padding: 0; gap: 0 20px; background: none;
+        grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); grid-template-rows: repeat(4, auto) 1fr repeat(4, auto); }
+  body.basic .side > * { margin: 0; grid-column: 2; }
+  body.basic .side > .frame { grid-area: 1 / 1 / 6 / 2; align-self: start; padding: 0; border-radius: 8px; box-shadow: none;
+        background: #0b1220; color: #a3acb5; }
+  body.basic .temps { margin-top: 8px; }
+  body.basic #controls, body.basic #confirm { margin-top: 14px; }
+  body.basic #aces { grid-area: 6 / 1 / 7 / 3; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+  body.basic .side > footer { grid-area: 9 / 1 / 10 / 3; padding-top: 14px; }
+  body.basic button { font-size: 14px; padding: 0 9px; border-radius: 8px; color: var(--ink); background: var(--card); box-shadow: inset 0 0 0 1px var(--line); }
+  body.basic button.stop { color: var(--hot); }
+  body.basic .capsule { background: var(--track); border-radius: 10px; box-shadow: none; }
+  body.basic .capsule button { background: none; box-shadow: none; color: var(--dim); border-radius: 7px; }
+  body.basic .capsule button[aria-pressed="true"] { color: var(--ink); }
+  body.basic .capsule button.wait { color: var(--hot); }
+  body.basic .thumb { background: var(--pick); border-radius: 7px; box-shadow: 0 0 0 1px var(--line); }
+  body.basic #speeds strong { font-size: 15px; font-weight: 600; line-height: 1.2; }
+  body.basic #speeds em { font-size: 12px; }
+  body.basic #speeds.sport #speed-sport { color: var(--ink); }
+  body.basic .looks button { height: 28px; font-size: 13px; }
+  body.basic .t span { font-size: 13px; font-weight: 400; }
+  body.basic .t b { font-size: 20px; font-weight: 600; line-height: 1.3; }
+  body.basic .t i { display: none; }
+  body.basic .askbox { background: var(--card); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); border-radius: 8px; }
+  body.basic .ask { font-size: 15px; font-weight: 600; }
+  body.basic .step { background: var(--card); color: var(--ink); border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line); }
+  body.basic .step button { background: none; box-shadow: none; }
+  body.basic .step span, body.basic .typed input { font-size: 15px; font-weight: 600; }
+  body.basic button.switch { background: var(--off); box-shadow: none; border-radius: 12px; }
+  body.basic button.switch[aria-pressed="true"], body.basic .lightctl[aria-pressed="true"] .switch { background: var(--on); }
+  body.basic .lightctl .switch { background: var(--off); }
+  body.basic .slots { gap: 8px; }
+  body.basic .slot { display: grid; grid-template-columns: 24px auto 1fr; align-items: center; gap: 0 8px; padding: 8px 10px;
+        text-align: left; border-radius: 8px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); }
+  body.basic .slot.loaded { box-shadow: inset 0 0 0 2px var(--on); }
+  body.basic .sw, body.basic .slot.loaded .sw { grid-row: 1 / 3; width: 22px; height: 22px; margin: 0; background-image: none;
+        box-shadow: 0 0 0 1px var(--dim); }
+  body.basic .sw::after { display: none; }
+  body.basic .slot .n { position: static; height: auto; font-size: 13px; line-height: 1.2; color: var(--dim); }
+  body.basic .slot strong { font-size: 15px; font-weight: 600; }
+  body.basic .slot .pct { grid-area: 2 / 2 / 3 / 4; }
+  body.basic .tag { grid-area: 2 / 3; font-size: 11px; text-align: right; color: var(--dim); }
+  body.basic .viewer { background: #000; }
+  body.big.basic .side > .frame { border-radius: 0; }
+
+  /* mid: 1150 px or less (view.js measures, as a card is narrower than its window). */
+  body.dials :where(.mid) .tag { display: block; margin-left: 0; }
+  /* slim: 379 px or less (view.js measures, as a card is narrower than its window). */
+  :where(.slim) button { font-size: 16px; } :where(.slim) #speeds strong { font-size: 18px; } :where(.slim) .step button { width: 28px; }
+  body.basic :where(.slim) button { font-size: 12px; padding: 0 6px; } body.basic :where(.slim) #speeds strong { font-size: 14px; }
+  /* narrow: 860 px or less (view.js measures, as a card is narrower than its window). */
+  .wrap:where(.narrow) { display: block; }
+  :where(.narrow) .stage { position: relative; height: 610px; min-height: 0; }
+  :where(.narrow) header { padding: 14px 16px 0; }
+  :where(.narrow) .message { margin: 10px 16px 0; }
+  :where(.narrow) .times { padding: 0 16px 14px; gap: 6px 24px; }
+  :where(.narrow) dd { font-size: 26px; }
+  :where(.narrow) .side { min-height: 0; }
+  :where(.narrow) .side > * { margin: 0 16px; }
+  body.dials .wrap:where(.narrow) { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: none; padding: 14px 16px; }
+  body.dials :where(.narrow) header { flex-wrap: wrap; grid-area: 1 / 1; }
+  body.dials :where(.narrow) .file { order: 3; width: 100%; flex: none; text-align: left; }
+  body.dials :where(.narrow) .message { grid-area: 2 / 1; }
+  body.dials :where(.narrow) #scene { grid-area: 3 / 1; height: auto; aspect-ratio: 1 / 1.44; }
+  body.dials :where(.narrow) .speed { margin-top: 10px; }
+  body.dials :where(.narrow) .frame { grid-area: 3 / 1; width: calc(100% - 16px); margin-top: 16px; }
+  body.dials :where(.narrow) #aces { grid-area: 8 / 1; margin-top: 22px; }
+  body.dials :where(.narrow) .more { grid-area: 9 / 1; }
+  body.dials :where(.narrow) .cool { grid-area: 10 / 1; }
+  body.dials :where(.narrow) footer { grid-area: 11 / 1; }
+  body.dials :where(.narrow) .slots, body.basic :where(.narrow) .slots { grid-template-columns: 1fr 1fr; }
+  body.basic .wrap:where(.narrow) { padding: 14px 16px; }
+  body.basic :where(.narrow) .side { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
+  body.basic :where(.narrow) .side > *, body.basic :where(.narrow) .side > .frame, body.basic :where(.narrow) #aces, body.basic :where(.narrow) .more, body.basic :where(.narrow) .cool, body.basic :where(.narrow) .side > footer { grid-area: auto; }
+  body.basic :where(.narrow) .speed { margin-top: 16px; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition: none !important; animation: none !important; }
+  }
