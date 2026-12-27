@@ -1,6 +1,7 @@
 """The printer page's ACE card and chamber light: the status route, the three buttons' routes
 and the page's own guards."""
 # ruff: noqa: F811  (the fixtures imported below are named again as test arguments)
+import asyncio
 import re
 from unittest.mock import AsyncMock
 
@@ -14,7 +15,7 @@ from test_print_actions import (  # noqa: F401  (env and quick_start are fixture
     quick_start,
 )
 
-from custom_components.anycubic import octoprint as octo
+from custom_components.anycubic import coordinator as coordinator_module, octoprint as octo
 from custom_components.anycubic.anycubic_local.handshake import HandshakeResult
 from custom_components.anycubic.const import DOMAIN
 
@@ -35,6 +36,7 @@ POSTS = (
     (LIGHT, {"on": True}),
     (DRYING, {"box": 0, "action": "start", "temp": 50, "hours": 6}),
     (DRYING, {"box": 0, "action": "stop"}),
+    (DRYING, {"box": 0, "action": "start", "temp": 50, "minutes": 95}),
     (FEED, {"box": 0, "on": False}),
     (SPEED, {"mode": "sport"}),
 )
@@ -299,6 +301,8 @@ async def test_drying_sends_what_the_drying_switch_sends(hass, api):
         api.coord._transport.published.clear()
         await hass.services.async_call("switch", service, {"entity_id": switch}, blocking=True)
         by_entity = _sent(api)
+        # The printer's own word between the two: a start is only for a dryer that is off.
+        _report(api, _box(drying_status={"status": 0 if service == "turn_on" else 1}))
         body = ({"box": 0, "action": "start", "temp": 50, "hours": 6} if service == "turn_on"
                 else {"box": 0, "action": "stop"})
         api.coord._transport.published.clear()
@@ -318,6 +322,194 @@ async def test_drying_from_the_page_keeps_the_setpoints(hass, api):
     api.coord.async_send_command.assert_awaited_once_with(
         "drying_start", target_temp=65, duration=720, box_id=0)
     assert api.coord.drying_temp(0) == 65 and api.coord.drying_hours(0) == 12
+
+
+async def test_drying_starts_for_any_time_in_minutes(api):
+    """The page's box takes any time. The drying entity counts whole hours, so only a whole
+    number of hours becomes its setpoint."""
+    _report(api, _box())
+    api.coord.async_send_command = AsyncMock(return_value=True)
+    for minutes, hours in ((95, 4), (1, 4), (720, 12), (120, 2)):
+        api.coord.data.ace[0].drying_active = False
+        resp = await api.client.post(f"{BASE}{DRYING}", headers=api.key, json={
+            "box": 0, "action": "start", "temp": 50, "minutes": minutes})
+        assert resp.status == 204, await resp.text()
+        api.coord.async_send_command.assert_awaited_with(
+            "drying_start", target_temp=50, duration=minutes, box_id=0)
+        assert api.coord.drying_hours(0) == hours
+        drying = (await _status(api))["ace"][0]["drying"]
+        assert drying["active"] is True and drying["remaining_minutes"] == minutes
+
+
+@pytest.mark.parametrize("action", ["start", "add"])
+@pytest.mark.parametrize("minutes", [0, -5, 721, 1.5, True, "90", None, [30], 2**70])
+async def test_drying_refuses_a_bad_number_of_minutes(api, action, minutes):
+    _report(api, _box(drying_status={"status": int(action == "add"), "target_temp": 50,
+                                     "remain_time": 30}))
+    api.coord.async_send_command = AsyncMock(return_value=True)
+    resp = await api.client.post(f"{BASE}{DRYING}", headers=api.key, json={
+        "box": 0, "action": action, "temp": 50, "minutes": minutes})
+    assert resp.status == 400, minutes
+    assert await resp.text() == "The drying time must be from 1 minute to 12 hours."
+    api.coord.async_send_command.assert_not_awaited()
+
+
+async def test_a_start_is_not_sent_to_a_dryer_that_runs(hass, api):
+    """Seen on an ACE 2: a start sent while it dries turns the dryer off."""
+    _report(api, _box(drying_status={"status": 1, "target_temp": 60, "remain_time": 24}))
+    api.coord.async_send_command = AsyncMock(return_value=True)
+    resp = await api.client.post(f"{BASE}{DRYING}", headers=api.key, json={
+        "box": 0, "action": "start", "temp": 60, "hours": 1})
+    assert resp.status == 409
+    assert await resp.text() == "The dryer is already running. Add time to it instead."
+    await hass.services.async_call("switch", "turn_on", {
+        "entity_id": _entity(hass, "switch", "SER-1_ace0_drying")}, blocking=True)
+    api.coord.async_send_command.assert_not_awaited()
+    assert (await _status(api))["ace"][0]["drying"]["active"] is True
+
+
+class _Dryer:
+    """An ACE as the bench showed it (S1 Max, ACE 2, 2026-12-27). It answers a command at once
+    with the state asked for, a second before it is in it: for `lag` more reports it is still
+    drying after a stop, and one more says off after a start. A start while it dries turns it
+    off. `deaf` names a command it does not act on; `unsent` one that never goes out."""
+
+    def __init__(self, api, *, left=24, temp=60, lag=1, deaf=(), unsent=()):
+        self.api, self.on, self.left, self.temp = api, True, left, temp
+        self.lag, self.deaf, self.unsent, self.sent = lag, deaf, unsent, []
+        self._wait, self._late = 0, False
+        self.tell()
+        api.coord.async_send_command = self.command
+        api.coord._transport.query = self.asked
+
+    def tell(self):
+        on = (self.on or self._wait > 0) and not self._late
+        self._wait, self._late = max(0, self._wait - 1), False
+        _report(self.api, _box(drying_status={
+            "status": int(on), "target_temp": self.temp if on else 0,
+            "remain_time": self.left if on else 0}))
+
+    def asked(self, msg_type):
+        if msg_type == "multiColorBox":
+            self.api.coord.hass.loop.call_soon_threadsafe(self.tell)
+
+    async def command(self, name, *, box_id, target_temp=None, duration=None):
+        self.sent.append((name, target_temp, duration))
+        if name in self.unsent:
+            return False
+        echo = {"status": 0} if name == "drying_stop" else {
+            "status": 1, "target_temp": target_temp, "duration": duration, "remain_time": duration}
+        _report(self.api, {"id": box_id, "drying_status": {**echo, "humidity": 12}})
+        if name in self.deaf:
+            return True
+        if name == "drying_stop" or self.on or self._wait:
+            self.on, self._wait = False, self.lag
+        else:
+            self.on, self.temp, self.left, self._late = True, target_temp, duration, True
+        return True
+
+
+@pytest.fixture
+def quick_dryer(monkeypatch):
+    monkeypatch.setattr(coordinator_module, "DRYER_ASK_SECONDS", 0.01)
+    monkeypatch.setattr(coordinator_module, "DRYER_WAIT_SECONDS", 0.3)
+
+
+async def _add(api, minutes=60, **more):
+    resp = await api.client.post(f"{BASE}{DRYING}", headers=api.key, json={
+        "box": 0, "action": "add", "minutes": minutes, **more})
+    return resp.status, await resp.text()
+
+
+@pytest.mark.parametrize("lag", [0, 1, 4])
+async def test_adding_time_stops_the_dryer_then_starts_it_for_longer(api, quick_dryer, lag):
+    """Stopped, seen to be off, then started with what was left and what was added, at the
+    temperature it had."""
+    dryer = _Dryer(api, left=24, temp=60, lag=lag)
+    api.coord.set_drying_temp(0, 45)
+    assert await _add(api, 90) == (204, "")
+    assert dryer.sent == [("drying_stop", None, None), ("drying_start", 60, 114)]
+    assert dryer.on and dryer.left == 114
+    drying = (await _status(api))["ace"][0]["drying"]
+    assert drying["active"] is True and drying["remaining_minutes"] == 114
+    # The saved setpoints are for the next start, not for this one.
+    assert api.coord.drying_temp(0) == 45 and api.coord.drying_hours(0) == 4
+
+
+async def test_adding_time_stays_within_twelve_hours(api, quick_dryer):
+    dryer = _Dryer(api, left=700)
+    status, text = await _add(api, 21)
+    assert (status, text) == (400, "The dryer can run for 12 hours at most: 20 min can be added.")
+    assert dryer.sent == [] and dryer.on
+    assert (await _add(api, 20))[0] == 204 and dryer.left == 720
+
+
+@pytest.mark.parametrize("report", [
+    {"status": 0, "target_temp": 0, "remain_time": 0},
+    {"status": 1, "target_temp": 60},
+    {"status": 1, "target_temp": 60, "remain_time": 2**70},
+    {"status": 1, "remain_time": 24},
+    {"status": 1, "target_temp": 400, "remain_time": 24},
+    {"status": 1, "target_temp": "60", "remain_time": 24}])
+async def test_adding_time_needs_a_dryer_that_says_how_it_runs(api, quick_dryer, report):
+    """Nothing is stopped when the time left or the temperature to go on with is not known."""
+    _report(api, _box(drying_status=report))
+    api.coord.async_send_command = AsyncMock(return_value=True)
+    status, text = await _add(api)
+    assert status == 409
+    assert text == ("The dryer is not running." if report["status"] == 0 else
+                    "The dryer did not say how long it still runs. Try again.")
+    api.coord.async_send_command.assert_not_awaited()
+
+
+async def test_adding_time_to_a_dryer_that_does_not_stop(api, quick_dryer):
+    """Never a start to a dryer not seen to be off."""
+    dryer = _Dryer(api, deaf=("drying_stop",))
+    assert await _add(api) == (502, "The dryer did not take the new time.")
+    assert dryer.sent == [("drying_stop", None, None)] and dryer.on
+
+
+@pytest.mark.parametrize("fault", [{"deaf": ("drying_start",)}, {"unsent": ("drying_start",)}])
+async def test_adding_time_says_so_when_the_dryer_stays_off(api, quick_dryer, fault):
+    dryer = _Dryer(api, **fault)
+    assert await _add(api) == (
+        502, "The dryer stopped and did not start again. Press Start drying.")
+    assert not dryer.on
+    assert (await _status(api))["ace"][0]["drying"]["active"] is False
+
+
+async def test_adding_time_when_the_stop_is_not_sent(api, quick_dryer):
+    dryer = _Dryer(api, unsent=("drying_stop",))
+    assert await _add(api) == (502, NOT_SENT)
+    assert dryer.on and len(dryer.sent) == 1
+
+
+async def test_one_change_of_the_dryer_at_a_time(api, quick_dryer):
+    """Two presses at once: the second is refused, never a second stop between the first's
+    stop and start."""
+    dryer = _Dryer(api, lag=6)
+    first, second = await asyncio.gather(_add(api), _add(api))
+    assert sorted((first[0], second[0])) == [204, 409]
+    assert "The dryer is being changed. Try again in a moment." in (first[1], second[1])
+    assert len(dryer.sent) == 2 and dryer.on
+    task = asyncio.ensure_future(_add(api))
+    await asyncio.sleep(0.02)
+    for body in ({"action": "stop"}, {"action": "start", "temp": 50, "hours": 2}):
+        resp = await api.client.post(f"{BASE}{DRYING}", headers=api.key, json={"box": 0, **body})
+        assert resp.status == 409, body
+    assert (await task)[0] == 204 and dryer.on
+
+
+async def test_a_slicer_that_hangs_up_does_not_leave_the_dryer_off(api, quick_dryer):
+    """The page closed between the stop and the start: the start still goes out."""
+    dryer = _Dryer(api, lag=5)
+    task = api.coord.hass.async_create_task(
+        api.coord.async_add_drying_time(api.coord.data.ace[0], 60))
+    await asyncio.sleep(0.02)
+    assert dryer.sent == [("drying_stop", None, None)]
+    task.cancel()
+    await asyncio.sleep(0.3)
+    assert dryer.on and dryer.left == 84
 
 
 async def test_auto_feed_sends_what_the_auto_feed_switch_sends(hass, api):
@@ -378,7 +570,7 @@ async def test_drying_refuses_bad_input(api, body, what):
     expected = {
         "temperature": "The drying temperature must be 35 to 65 °C, in steps of 5.",
         "time": "The drying time must be a whole number of hours from 1 to 12.",
-        "action": "The action must be start or stop.",
+        "action": "The action must be start, add or stop.",
         "box": "No ACE with that id is attached.",
         "body": "Expected a JSON object.",
     }[what]

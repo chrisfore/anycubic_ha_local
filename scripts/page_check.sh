@@ -172,22 +172,23 @@ done
 case_run ace-ready 12000 '{"inject": "early"}' ace=1 dashed=1 styled=3 lighton r401=0 \
     'notext=Light on' 'notext=Light off' \
     'text=28% humidity · 31° · not drying' text=LOADED 'text=Start drying' \
-    'text=60°' 'text=6 h' 'text=aria-label="Auto-feed" aria-pressed="true"' 'text=<span class="step"><button' \
+    'text=60°' 'text=>2 h</button>' 'text=>8 h</button>' 'text=h:mm' 'text=aria-label="Auto-feed" aria-pressed="true"' 'text=<span class="step"><button' \
     noposts only-known
 case_run ace-drying 12000 '{"inject": "early", "ace": "drying", "light": "off"}' ace=1 \
     lightoff 'notext=Light on' 'notext=Light off' 'text=drying, 3 h 20 min left' \
-    'text=Stop drying' 'text=60°' r401=0 \
-    'text=<span class="step" hidden="">' 
+    'text=Stop drying' 'text=60°' r401=0 'text=>Add time</button>' \
+    'text=>+30 min</button>' 'text=>+1 h</button>' 'text=>+2 h</button>' \
+    'text=<span class="step" hidden="">'
 case_run ace-none 12000 '{"inject": "early", "ace": "none", "light": "none"}' ace=0 \
     lighthidden r401=0 nonotice
 case_run ace-badcolor 12000 '{"inject": "early", "ace": "badcolor"}' ace=1 dashed=4 styled=0 \
     only-known
-# The buttons, clicked: light off, temperature up, time down, start drying, auto-feed off.
+# The buttons, clicked: light off, temperature up, a time typed, start drying, auto-feed off.
 case_run ace-clicks 16000 '{"inject": "early", "click": ["#light",
-    "#aces .step:first-child button:last-child", "#aces .step:nth-child(2) button:first-child",
+    "#aces .step:nth-child(4) button:last-child", "#aces .typed input=>1:35",
     "#aces button.small", "#aces button.switch"]}' r401=0 keyless=0 lightoff \
     'posted=/light {"on": false}' 'notext=Light on' 'notext=Light off' \
-    'posted=/ace/drying {"action": "start", "box": 0, "hours": 5, "temp": 65}' \
+    'posted=/ace/drying {"action": "start", "box": 0, "minutes": 95, "temp": 65}' \
     'posted=/ace/auto_feed {"box": 0, "on": false}' 'text=Stop drying' \
     'text=aria-label="Auto-feed" aria-pressed="false"' only-known
 # The light switch from off: a click asks for on, and the switch shows on after the POST.
@@ -195,6 +196,25 @@ case_run light-click-on 12000 '{"inject": "early", "light": "off", "click": ["#l
     'posted=/light {"on": true}' posts=1 lighton 'notext=Light on' 'notext=Light off' r401=0
 case_run ace-stop-drying 12000 '{"inject": "early", "ace": "drying", "click": ["#aces button.small"]}' \
     'posted=/ace/drying {"action": "stop", "box": 0}' 'text=Start drying' r401=0
+# The set times: before a start they fill in the box, while the dryer runs they are added at once.
+case_run dry-preset-start 12000 '{"inject": "early", "click": ["#aces .three button:nth-child(3)",
+    "#aces button.small"]}' posts=1 r401=0 'text=drying, 8 h 0 min left' \
+    'posted=/ace/drying {"action": "start", "box": 0, "minutes": 480, "temp": 60}'
+case_run dry-untouched-start 12000 '{"inject": "early", "click": ["#aces button.small"]}' posts=1 \
+    'posted=/ace/drying {"action": "start", "box": 0, "minutes": 360, "temp": 60}'
+case_run dry-preset-add 12000 '{"inject": "early", "ace": "drying",
+    "click": ["#aces .three button:nth-child(1)"]}' posts=1 r401=0 'text=drying, 3 h 50 min left' \
+    'posted=/ace/drying {"action": "add", "box": 0, "minutes": 30}'
+case_run dry-typed-add 14000 '{"inject": "early", "ace": "drying", "click": ["#aces .typed input=>45",
+    "#aces .three button:nth-child(6)"]}' posts=1 'text=drying, 4 h 5 min left' \
+    'posted=/ace/drying {"action": "add", "box": 0, "minutes": 45}'
+case_run dry-typed-wrong 9000 '{"inject": "early", "ace": "drying", "click": ["#aces .typed input=>13:00",
+    "#aces .three button:nth-child(6)"]}' noposts 'msg=Type a time from 0:01 to 12:00, such as 1:30.'
+# Adding time takes the printer some seconds: sent once, and Stop works meanwhile.
+case_run dry-add-slow 9500 '{"inject": "early", "ace": "drying", "post_delay_ms": 6000,
+    "click": ["#aces .three button:nth-child(1)", "#aces .three button:nth-child(2)", "#stop",
+    "#stop-yes"]}' posts=2 'text=adding time' 'posted="command": "cancel"' 'text=>Stop drying</button>' \
+    'posted=/ace/drying {"action": "add", "box": 0, "minutes": 30}'
 # A refused button: its reason stays on screen (clicked at 6 s, read at 9 s).
 case_run button-403 9000 '{"inject": "early", "post403": true, "click": ["#light"]}' \
     'msg=Only an administrator can control the printer.' posts=1 r401=0

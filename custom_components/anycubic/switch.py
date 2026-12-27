@@ -6,10 +6,11 @@ from typing import Any
 from homeassistant.components.switch import SwitchDeviceClass, SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import box_has_dryer
-from .coordinator import AnycubicCoordinator
+from .coordinator import DRYER_BUSY, AnycubicCoordinator
 from .entity import AnycubicAceEntity, async_setup_ace_entities
 
 
@@ -36,6 +37,9 @@ class AnycubicAceDryingSwitch(AnycubicAceEntity, SwitchEntity):
         return bool(self._box and self._box.drying_active)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
+        if self.is_on or self.coordinator.dryer_busy(self._box_id):
+            # On already, or about to be: a start sent to a dryer that runs turns it off.
+            return
         await self.coordinator.async_send_command(
             "drying_start",
             target_temp=self.coordinator.drying_temp(self._box_id),
@@ -45,6 +49,8 @@ class AnycubicAceDryingSwitch(AnycubicAceEntity, SwitchEntity):
         self._set_optimistic(True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
+        if self.coordinator.dryer_busy(self._box_id):
+            raise HomeAssistantError(DRYER_BUSY)
         await self.coordinator.async_send_command("drying_stop", box_id=self._box_id)
         self._set_optimistic(False)
 

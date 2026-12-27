@@ -282,8 +282,11 @@ this: `http://<home-assistant>:8123/api/anycubic/octoprint/<name-or-serial>`.
   moves once the printer confirms the change. Click the video to see it large, or to open it in a
   separate window. The page has [three looks](#the-three-looks).
   With an ACE attached, the tab shows each slot's filament, color and amount left, the box's
-  humidity and temperature, and lets you start or stop drying (35–65 °C, 1–12 hours) and turn
+  humidity and temperature, and lets you start or stop drying (35–65 °C, up to 12 hours) and turn
   auto-feed on or off. Only an administrator's key can use these buttons.
+- Set the drying time with a preset button, or type any time: `1:30`, `2 h` or `90 min`. While the
+  dryer runs, the same buttons **add** time to it. To do that the integration stops the dryer and
+  starts it again for longer, which takes a few seconds: the printer cannot change a running dryer.
 
 Tip: to see your full Home Assistant dashboard in the **Device** tab instead, put its address in
 the printer's **Device UI** setting in OrcaSlicer.

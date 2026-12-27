@@ -41,7 +41,7 @@ Config keys:
   A Home Assistant token may also come in the address's fragment (#key=, set by the check):
   FRAGMENT is a second good key, as a token of another administrator would be.
   click   CSS selectors the page clicks, one every 700 ms from click_ms (default 6000)
-          after load, as a user would. Each POST body is logged to <request log>.posts
+          after load, as a user would ("<selector>=><text>" types the text). Each POST body is logged to <request log>.posts
           as "path json"; the light, speed, drying and auto-feed routes change what status
           reports.
 """
@@ -70,7 +70,7 @@ FRAME = (b'<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720">'
 loads = {"count": 0}
 POSTS = Path(str(LOG) + ".posts")
 STATE = {"light": CFG.get("light", "on"), "ace": CFG.get("ace", "ready"), "auto_feed": True,
-         "speed": "standard", "speed_next": None,
+         "speed": "standard", "speed_next": None, "left": 200,
          "look": CFG.get("look", "mountain")}
 
 
@@ -136,7 +136,11 @@ async def page(request: web.Request) -> web.Response:
     if CFG.get("click"):
         tail += tag("window.addEventListener('load', function () { var list = "
                     + json.dumps(CFG["click"]) + "; var i = 0; window.setTimeout(function next() {"
-                    " var node = document.querySelector(list[i]); if (node) { node.click(); }"
+                    " var part = list[i].split('=>'), node = document.querySelector(part[0]);"
+                    " if (node && part.length > 1) { node.value = part[1];"
+                    " ['input', 'change'].forEach(function (name) {"
+                    " node.dispatchEvent(new Event(name, { bubbles: true })); }); }"
+                    " else if (node) { node.click(); }"
                     " i += 1; if (i < list.length) { window.setTimeout(next, 700); } }, "
                     + str(int(CFG.get("click_ms", 6000))) + "); });")
     html = html.replace("</body>", tail + "</body>", 1)
@@ -222,7 +226,7 @@ def _status() -> dict:
     doc["ace"] = [{
         "id": 0, "name": "ACE 2", "humidity": 28 if not drying else 19, "temp": 31 if not drying
         else 54, "drying": {"active": drying, "target": 50 if drying else 0,
-                            "remaining_minutes": 200 if drying else 0,
+                            "remaining_minutes": STATE["left"] if drying else 0,
                             "set_temp": 60, "set_hours": 6},
         "auto_feed": STATE["auto_feed"], "loaded_slot": 0, "slots": _slots(colors)}]
     return doc
@@ -257,7 +261,11 @@ async def button(request: web.Request) -> web.Response:
     elif route == "speed":
         STATE["speed_next"] = [body.get("mode"), 6 if CFG.get("speed") == "slow" else 0]
     elif route == "ace/drying":
-        STATE["ace"] = "drying" if body.get("action") == "start" else "ready"
+        if body.get("action") == "add":
+            STATE["left"] += body["minutes"]
+        else:
+            STATE["ace"] = "drying" if body.get("action") == "start" else "ready"
+            STATE["left"] = body.get("minutes", 0)
     elif route == "ace/auto_feed":
         STATE["auto_feed"] = bool(body.get("on"))
     return web.Response(status=204)

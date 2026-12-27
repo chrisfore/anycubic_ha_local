@@ -195,6 +195,18 @@ EVENT_TYPES = (EVENT_STARTED, EVENT_PAUSED, EVENT_RESUMED, EVENT_FINISHED, EVENT
 _JOB_ENDED = frozenset({"idle", "finished"})
 
 
+# Adding time to a running dryer: asked this often how it is, for this long after each command.
+# It was off 1.2 s after a stop and running 3 s after a start.
+DRYER_ASK_SECONDS = 1.0
+DRYER_WAIT_SECONDS = 15.0
+DRYER_BUSY = "The dryer is being changed. Try again in a moment."
+DRYER_NOT_SENT = "The printer did not receive the command. Try again."
+
+
+class DryerFault(HomeAssistantError):
+    """The dryer did not do what was asked of it."""
+
+
 class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
     def __init__(self, hass: HomeAssistant, hs: HandshakeResult,
                  host: str | None = None, transport_factory=None) -> None:
@@ -209,6 +221,10 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
         # uses them). Unset boxes fall back to the validated app defaults.
         self._drying_temps: dict[int, int] = {}
         self._drying_hours: dict[int, int] = {}
+        # Boxes whose dryer is being restarted for more time, and whether each box's dryer
+        # ran in its last full report (not the answer to a command).
+        self._dryer_changing: set[int] = set()
+        self._dryer_running: dict[int, bool] = {}
         self.data = AnycubicData()
         # Capability data captured for diagnostics / new-model onboarding (see diagnostics.py).
         # Non-sensitive: the printer's reported feature map, the peripheral presence inventory, and
@@ -805,6 +821,9 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
             # Everything below reads the boxes this printer can really have, not the list
             # as sent (see _real_boxes). The raw report above is kept as it came.
             boxes = self._real_boxes(data)
+            for entry in boxes:
+                if "loaded_slot" in entry and isinstance(entry.get("drying_status"), dict):
+                    self._dryer_running[entry["id"]] = entry["drying_status"].get("status") == 1
             # Attached units answer getInfo with a full box list; with nothing attached the
             # list comes back empty. Tracked separately from data.ace because merge_boxes
             # keeps every box it has ever seen — deliberately, so devices and their entity
@@ -945,6 +964,56 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
 
     def set_drying_hours(self, box_id: int, value: int) -> None:
         self._drying_hours[box_id] = value
+
+    def dryer_busy(self, box_id: int) -> bool:
+        """Is time being added to this box's dryer? Nothing else may be sent to it then."""
+        return box_id in self._dryer_changing
+
+    async def async_add_drying_time(self, box, minutes: int) -> None:
+        """Let a running dryer run `minutes` longer than it still would, at its temperature.
+
+        The printer has no command for it, and a start sent to a dryer that runs turns it off
+        (measured on an S1 Max with an ACE 2). So: stop, wait until the box reports that it
+        is off, start with the whole time, wait until it reports that it runs. Carried to the end even if
+        the caller goes away, as the dryer is off in between.
+        """
+        if self.dryer_busy(box.id):
+            raise HomeAssistantError(DRYER_BUSY)
+        self._dryer_changing.add(box.id)
+        await asyncio.shield(self.hass.async_create_task(
+            self._async_restart_dryer(box.id, box.drying_target, box.drying_remaining + minutes)))
+
+    async def _async_restart_dryer(self, box_id: int, temp: int, minutes: int) -> None:
+        try:
+            if not await self.async_send_command("drying_stop", box_id=box_id):
+                raise DryerFault(DRYER_NOT_SENT)
+            if not await self._async_dryer_reports(box_id, False):
+                raise DryerFault("The dryer did not take the new time.")
+            if (not await self.async_send_command("drying_start", target_temp=temp,
+                                                  duration=minutes, box_id=box_id)
+                    or not await self._async_dryer_reports(box_id, True)):
+                _LOGGER.warning("the ACE dryer was stopped to add time and did not start again")
+                raise DryerFault("The dryer stopped and did not start again. "
+                                 "Press Start drying.")
+        finally:
+            self._dryer_changing.discard(box_id)
+            self.async_notify_write()
+
+    async def _async_dryer_reports(self, box_id: int, running: bool) -> bool:
+        """Ask the box how it is until it says `running`; False when it does not in time.
+
+        Only a full report counts. The answer to a command names the state asked for about a
+        second before the dryer is in it.
+        """
+        self._dryer_running.pop(box_id, None)
+        for _ in range(round(DRYER_WAIT_SECONDS / DRYER_ASK_SECONDS)):
+            transport = self._transport
+            if transport is not None:
+                await self.hass.async_add_executor_job(transport.query, "multiColorBox")
+            await asyncio.sleep(DRYER_ASK_SECONDS)
+            if self._dryer_running.get(box_id) is running:
+                return True
+        return False
 
     @callback
     def registered_device(self, identifier: tuple[str, str]) -> dr.DeviceEntry | None:

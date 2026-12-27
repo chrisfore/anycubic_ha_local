@@ -61,7 +61,7 @@ Home Assistant, and we plan to keep it that way.
 | --- | --- |
 | **LIVE CAMERA** | Watch from anywhere in Home Assistant. Click it in the slicer to go big. |
 | **REAL CONTROL** | Pause, resume, stop, speed, temperatures, fans, light. |
-| **EVERY SPOOL** | ACE colors, materials, amount left, humidity and drying. |
+| **EVERY SPOOL** | ACE colors, materials, amount left and humidity. Add dryer time while it runs. |
 | **PHONE ALERTS** | Know that it stopped, and why: "Filament is stuck". |
 | **PRINT FROM YOUR PHONE** | Pick a file, press go. *Kobra S1 and S1 Max.* |
 | **COOLS ITSELF DOWN** | You are told when the part is ready to take off. *Kobra S1 Max.* |

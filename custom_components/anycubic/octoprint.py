@@ -91,7 +91,7 @@ from .const import (
     box_has_dryer,
     speed_mode,
 )
-from .coordinator import AnycubicCoordinator
+from .coordinator import DRYER_BUSY, AnycubicCoordinator, DryerFault
 from .definitions import PRINTER_NUMBERS
 from .device_page import DEVICE_PAGE as DEVICE_PAGE, page as device_page, policy as page_policy
 from .rinkhals_camera import rinkhals_stream_urls
@@ -1012,8 +1012,8 @@ class LookView(_ButtonView):
 
 
 class DryingView(_ButtonView):
-    """POST /api/anycubic/ace/drying: start (temperature and hours) or stop a box's dryer,
-    as the drying switch does with the drying setpoints."""
+    """POST /api/anycubic/ace/drying: start a box's dryer (a temperature, and a time in hours
+    or minutes), stop it, or add minutes to a run."""
 
     path = "/api/anycubic/ace/drying"
 
@@ -1024,20 +1024,33 @@ class DryingView(_ButtonView):
         if not box_has_dryer(box.id):
             return _text(400, "This unit has no dryer.")
         action = body.get("action")
-        if action not in ("start", "stop"):
-            return _text(400, "The action must be start or stop.")
+        if action not in ("start", "add", "stop"):
+            return _text(400, "The action must be start, add or stop.")
         if action == "start":
             temp = _whole(body.get("temp"), *DRYING_TEMP_RANGE)
             if temp is None:
                 return _text(400, "The drying temperature must be 35 to 65 °C, in steps of 5.")
+        if action == "add" or (action == "start" and "minutes" in body):
+            minutes = _whole(body.get("minutes"), 1, DRYING_HOURS_RANGE[1] * 60)
+            if minutes is None:
+                return _text(400, "The drying time must be from 1 minute to 12 hours.")
+        elif action == "start":
             hours = _whole(body.get("hours"), *DRYING_HOURS_RANGE)
             if hours is None:
                 return _text(400, "The drying time must be a whole number of hours from 1 to 12.")
+            minutes = hours * 60
         if not coordinator.reachable:
             return _text(409, _SILENT)
+        if coordinator.dryer_busy(box.id):
+            return _text(409, DRYER_BUSY)
+        if action == "add":
+            return await self.add(coordinator, box, minutes)
         if action == "start":
+            if box.drying_active is True:
+                # A start would turn it off (see async_add_drying_time).
+                return _text(409, "The dryer is already running. Add time to it instead.")
             sent = await coordinator.async_send_command(
-                "drying_start", target_temp=temp, duration=hours * 60, box_id=box.id)
+                "drying_start", target_temp=temp, duration=minutes, box_id=box.id)
         else:
             sent = await coordinator.async_send_command("drying_stop", box_id=box.id)
         if not sent:
@@ -1045,10 +1058,31 @@ class DryingView(_ButtonView):
         if action == "start":
             # Kept as the setpoints the drying entities show and the switch uses.
             coordinator.set_drying_temp(box.id, temp)
-            coordinator.set_drying_hours(box.id, hours)
+            if minutes % 60 == 0:
+                coordinator.set_drying_hours(box.id, minutes // 60)
+            box.drying_target, box.drying_remaining = temp, minutes
         # As the switch: shown at once, then polls reconcile.
         box.drying_active = action == "start"
         coordinator.async_notify_write()
+        return web.Response(status=204)
+
+    @staticmethod
+    async def add(coordinator: AnycubicCoordinator, box, minutes: int) -> web.Response:
+        """Nothing is sent unless the box says how long it still runs and at what
+        temperature: adding time stops the dryer first."""
+        if box.drying_active is not True:
+            return _text(409, "The dryer is not running.")
+        longest = DRYING_HOURS_RANGE[1] * 60
+        left = _whole(box.drying_remaining, 0, longest)
+        if left is None or _whole(box.drying_target, *DRYING_TEMP_RANGE[:2]) is None:
+            return _text(409, "The dryer did not say how long it still runs. Try again.")
+        if left + minutes > longest:
+            return _text(400, "The dryer can run for 12 hours at most: "
+                              f"{longest - left} min can be added.")
+        try:
+            await coordinator.async_add_drying_time(box, minutes)
+        except DryerFault as err:
+            return _text(502, str(err))
         return web.Response(status=204)
 
 

@@ -32,6 +32,14 @@ running) and `percent` (what each mode does; only for the S1 Max, where it was m
 api/anycubic/speed {"mode": ...}`: administrators only, like the other buttons. It is not shown as done until the printer says
 so: the printer's answer to a settings change carries the speed mode, and is now read.
 
+**Dryer time.** Owner, 2026-12-27: preset buttons, and a box for any time, in every look, also while the dryer runs.
+Before a start the presets (2, 4, 8 h) fill in the box; during a run (+30 min, +1 h, +2 h) they add at once. `POST
+api/anycubic/ace/drying` takes `minutes`, and the action `add`. Measured on an S1 Max with an ACE 2: a start sent to a
+running dryer turns it off, and the answer to a stop says "off" about a second before the dryer is. So adding is: stop, wait
+for a full report that says off, start for the time left plus the time added, wait for a full report that says it runs. It is
+carried to the end if the page goes away, nothing else is sent to that dryer meanwhile, and if the dryer stays off the
+page says so. For the same reason a start is refused (and the drying switch does nothing) while the dryer runs.
+
 **Kept as it is.** Everything about the key (`#key=`, OrcaSlicer's wrapper, stop on 401), the camera address guard, one
 request at a time, refusals, and every control on the page today.
 
