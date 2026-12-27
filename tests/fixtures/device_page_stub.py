@@ -24,6 +24,7 @@ Config keys:
           six status answers later), nopercent (a model
           whose modes were not measured), none (no speed in the status at all)
   look    the look the status names: mountain (default), dials or basic
+  status500  the status route answers 500, the others as usual
   post401 the light, speed, drying and auto-feed routes answer 401
   post403 they answer 403 with the API's text for a user who is not an administrator
   post_delay_ms  the page gets each POST answer this many milliseconds late. Held in the
@@ -230,6 +231,8 @@ def _status() -> dict:
 async def status(request: web.Request) -> web.Response:
     if (answer := refused(request)) is not None:
         return answer
+    if CFG.get("status500"):
+        return web.Response(status=500)
     return web.json_response(_status())
 
 

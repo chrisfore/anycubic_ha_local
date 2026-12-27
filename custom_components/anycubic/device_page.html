@@ -1562,7 +1562,8 @@
   }
 
   function showStatus(doc) {
-    if (doc) { setLook(doc.look); }
+    /* Without a status the look stays; without one so far, the default: the buttons must show. */
+    if (doc || !look) { setLook(doc && doc.look); }
     showSpeed(doc && doc.speed);
     var light = doc && doc.light;
     var available = !!(light && light.available === true);

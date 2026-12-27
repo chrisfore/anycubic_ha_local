@@ -261,6 +261,12 @@ class AnycubicMqtt:
             # where the envelope is. It says nothing the coordinator uses.
             return
         data = obj.get("data")
+        if (msg_type == "print" and obj.get("action") == "update"
+                and obj.get("code") not in (None, 200) and isinstance(data, dict)):
+            # As with the light: the answer to a settings change repeats the settings, and
+            # the coordinator reads the speed mode from it. A refused change is passed on
+            # without them, so the speed stays what the printer last said.
+            data = {key: value for key, value in data.items() if key != "settings"}
         if data is not None:
             self._on_report(msg_type, data)
         elif msg_type == "video":

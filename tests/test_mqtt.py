@@ -555,6 +555,21 @@ def test_only_a_light_control_answer_is_judged_by_its_code():
                     ("info", {"state": "free"}), ("video", {})]
 
 
+def test_a_refused_settings_change_does_not_name_the_new_setting():
+    # The answer to a settings change repeats the settings. The coordinator reads the speed
+    # mode from it as the printer's own, so a refusal must not hand it one.
+    seen = []
+    client = m.AnycubicMqtt(SECRET_HS, on_report=lambda t, d: seen.append((t, d)),
+                            client_factory=FakeClient)
+    data = {"taskid": "359026", "settings": {"print_speed_mode": 3}}
+    for code in (500, 200, None):
+        envelope = {"type": "print", "action": "update", "state": "done", "msg": "", "data": data}
+        if code is not None:
+            envelope["code"] = code
+        client._c.on_message(client._c, None, _msg(f"{REPORTS}/print/report", envelope))
+    assert seen == [("print", {"taskid": "359026"}), ("print", data), ("print", data)]
+
+
 def test_a_payload_that_is_not_a_json_object_is_ignored(caplog):
     # Valid JSON, and not a report: a list, a number, a string, null. Reading it as one
     # raised on paho's network thread, with or without debug logging, and ended the thread.

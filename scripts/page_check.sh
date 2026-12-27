@@ -289,6 +289,9 @@ case_run look-basic 12000 '{"inject": "early", "click": ["#look-basic", "#speed-
     'text=<body class="basic big">' 'text=<progress id="bar"' r401=0
 case_run look-403 9000 '{"inject": "early", "post403": true, "click": ["#look-dials"]}' \
     'msg=Only an administrator can control the printer.' 'text=<body class="mountain">'
+# No status from the first poll on: the default look, not a page whose buttons cannot be seen.
+case_run look-no-status 12000 '{"inject": "early", "status500": true}' \
+    'text=<body class="mountain">' noposts r401=0
 # With the drawing moving, and in a browser that cannot draw: the buttons work all the same.
 case_run motion-mountain 8000 '{"inject": "early", "click": ["#light"]}' \
     'text=<body class="mountain">' posts=1 lightoff
