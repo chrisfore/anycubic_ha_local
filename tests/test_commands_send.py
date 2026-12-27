@@ -366,3 +366,81 @@ async def test_the_next_job_never_gets_the_stop_of_the_last(hass, monkeypatch):
         await hass.async_block_till_done()
     assert _stops(coord) == ["359026"]
     await coord.async_shutdown()
+
+
+def _held(coord, monkeypatch):
+    """Hold the next publish open, as a slow connection does. Returns what lets it go."""
+    import threading
+    go, real = threading.Event(), coord._transport.publish
+
+    def publish(topic, payload):
+        monkeypatch.setattr(coord._transport, "publish", real)
+        go.wait(5)
+        return real(topic, payload)
+    monkeypatch.setattr(coord._transport, "publish", publish)
+    return go
+
+
+async def test_a_resume_while_the_stop_is_going_out_ends_the_watch(hass, monkeypatch):
+    import asyncio
+    coord = await _stopped(hass, monkeypatch)
+    go = _held(coord, monkeypatch)
+    stop = hass.async_create_task(coord.async_send_command("stop"))
+    await asyncio.sleep(0.05)
+    await coord.async_send_command("resume")
+    go.set()
+    await stop
+    coord._apply("info", _job(359026))
+    await hass.async_block_till_done()
+    assert _stops(coord) == ["359026", "359026"]
+    await coord.async_shutdown()
+
+
+async def test_nothing_is_left_when_unloaded_while_the_stop_is_going_out(hass, monkeypatch):
+    import asyncio
+    coord = await _stopped(hass, monkeypatch)
+    go = _held(coord, monkeypatch)
+    stop = hass.async_create_task(coord.async_send_command("stop"))
+    await asyncio.sleep(0.05)
+    await coord.async_shutdown()
+    go.set()
+    await stop
+    assert coord._stop_timer is None and coord._stop_sent is None
+
+
+async def test_minus_one_is_remembered_when_info_names_the_job_later(hass, monkeypatch):
+    # Home Assistant started in the middle of the print: a progress report came first.
+    from custom_components.anycubic import coordinator as coord_mod
+    monkeypatch.setattr(coord_mod, "STOP_CHECK_AFTER", 0.0)
+    coord = await _started(hass)
+    coord._apply("print", {"taskid": "-1", "progress": 29, "filename": "boat.gcode"})
+    coord._apply("info", _job(359026, state="paused", pause=2))
+    await hass.async_block_till_done()
+    coord._transport.published.clear()
+    await coord.async_send_command("stop")
+    coord._apply("info", _job(359026, state="paused", pause=2))
+    await hass.async_block_till_done()
+    assert _stops(coord) == ["359026", "-1"]
+    await coord.async_shutdown()
+
+
+@pytest.mark.parametrize("between", [
+    # The job had no id, and ended; the same file was then printed again with one.
+    [("info", _job(-1)), ("print", {"taskid": "-1", "progress": 9, "filename": "boat.gcode"}),
+     ("info", _job(-1, raw="free")), ("info", _job(359026))],
+    # A new file, first named by its own progress report, with its own id.
+    [("info", _job(111)), ("print", {"taskid": "-1", "progress": 9, "filename": "boat.gcode"}),
+     ("print", {"taskid": "359026", "progress": 0, "filename": "benchy.gcode"})]])
+async def test_minus_one_does_not_pass_to_the_next_job(hass, monkeypatch, between):
+    from custom_components.anycubic import coordinator as coord_mod
+    monkeypatch.setattr(coord_mod, "STOP_CHECK_AFTER", 0.0)
+    coord = await _started(hass)
+    for kind, data in between:
+        coord._apply(kind, data)
+    await hass.async_block_till_done()
+    coord._transport.published.clear()
+    await coord.async_send_command("stop")
+    coord._apply("info", _job(359026))
+    await hass.async_block_till_done()
+    assert _stops(coord) == ["359026"]
+    await coord.async_shutdown()

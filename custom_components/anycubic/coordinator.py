@@ -706,13 +706,15 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
                                        taskid=task or NO_TASK_ID, **kwargs)
         if command in ("pause", "resume", "stop"):
             self._end_stop_watch()      # the last word counts
+        # Watched from before it goes out: a resume or an unload meanwhile ends the watch.
+        watch = self._watch_stop(task) if command == "stop" and task is not None else None
         sent = await self._async_publish(command, topic, payload)
-        if command == "stop" and sent and task is not None:
-            self._watch_stop(task)
+        if watch is not None and not sent and self._stop_sent is watch:
+            self._end_stop_watch()
         return sent
 
     @callback
-    def _watch_stop(self, task: str) -> None:
+    def _watch_stop(self, task: str) -> tuple[str, float]:
         """See to it that a stop for this job is looked at again (see _check_stop)."""
         self._end_stop_watch()
         self._stop_sent = (task, time.monotonic())
@@ -723,6 +725,7 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
                 await self.hass.async_add_executor_job(self._transport.query, "info")
 
         self._stop_timer = async_call_later(self.hass, STOP_CHECK_AFTER, ask)
+        return self._stop_sent
 
     @callback
     def _end_stop_watch(self) -> None:
@@ -749,7 +752,7 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
             self._end_stop_watch()
         elif since >= STOP_CHECK_AFTER and self._named_minus_one:
             self._end_stop_watch()
-            _LOGGER.warning("the printer took a stop and prints on; sending it once more")
+            _LOGGER.warning("the printer took a stop and the job goes on; sending it once more")
             topic, payload = build_command(self.hs.model_id, self.hs.device_id, "stop",
                                            taskid=NO_TASK_ID)
             self.hass.async_create_task(self._async_publish("stop", topic, payload))
@@ -859,6 +862,7 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
         self._report_at = self._last_report
         if msg_type == "info":
             self._info_at = self._report_at
+            known = self.data.printer.filename
             self.data.printer = parse_info(data)
             features = data.get("features")
             if isinstance(features, dict):
@@ -870,8 +874,11 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
             project = data.get("project")
             running = self.data.printer.raw_state != STATE_FREE and isinstance(project, dict)
             task = _real_task_id(project.get("task_id")) if running else None
-            if task != self._job_task:
-                self._job_task, self._named_minus_one = task, False
+            if not running or (task != self._job_task and not (
+                    self._job_task is None and self.data.printer.filename == known)):
+                # Another job. One that only now gets its id, for the same file, is the same.
+                self._named_minus_one = False
+            self._job_task = task
             self._check_stop()
             # After the flag, as a sweep watched to its end is what turns it off.
             self.clearing.async_on_info(data)

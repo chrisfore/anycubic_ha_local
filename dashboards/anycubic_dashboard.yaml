@@ -136,7 +136,7 @@ views:
                 entity: sensor.ace_2_slot_1
                 primary: Slot 1
                 secondary: >-
-                  {{ states('sensor.ace_2_slot_1') }}{% if state_attr('sensor.ace_2_slot_1','remaining') is not none %} · {{ state_attr('sensor.ace_2_slot_1','remaining') }}%{% endif %}
+                  {{ states('sensor.ace_2_slot_1') }}{% if state_attr('sensor.ace_2_slot_1','remaining') %} · {{ state_attr('sensor.ace_2_slot_1','remaining') }}%{% endif %}
                 icon: mdi:printer-3d-nozzle
                 badge_icon: >-
                   {{ 'mdi:check-circle' if state_attr('sensor.ace_2_slot_1','loaded') else '' }}
@@ -150,7 +150,7 @@ views:
                 entity: sensor.ace_2_slot_2
                 primary: Slot 2
                 secondary: >-
-                  {{ states('sensor.ace_2_slot_2') }}{% if state_attr('sensor.ace_2_slot_2','remaining') is not none %} · {{ state_attr('sensor.ace_2_slot_2','remaining') }}%{% endif %}
+                  {{ states('sensor.ace_2_slot_2') }}{% if state_attr('sensor.ace_2_slot_2','remaining') %} · {{ state_attr('sensor.ace_2_slot_2','remaining') }}%{% endif %}
                 icon: mdi:printer-3d-nozzle
                 badge_icon: >-
                   {{ 'mdi:check-circle' if state_attr('sensor.ace_2_slot_2','loaded') else '' }}
@@ -164,7 +164,7 @@ views:
                 entity: sensor.ace_2_slot_3
                 primary: Slot 3
                 secondary: >-
-                  {{ states('sensor.ace_2_slot_3') }}{% if state_attr('sensor.ace_2_slot_3','remaining') is not none %} · {{ state_attr('sensor.ace_2_slot_3','remaining') }}%{% endif %}
+                  {{ states('sensor.ace_2_slot_3') }}{% if state_attr('sensor.ace_2_slot_3','remaining') %} · {{ state_attr('sensor.ace_2_slot_3','remaining') }}%{% endif %}
                 icon: mdi:printer-3d-nozzle
                 badge_icon: >-
                   {{ 'mdi:check-circle' if state_attr('sensor.ace_2_slot_3','loaded') else '' }}
@@ -178,7 +178,7 @@ views:
                 entity: sensor.ace_2_slot_4
                 primary: Slot 4
                 secondary: >-
-                  {{ states('sensor.ace_2_slot_4') }}{% if state_attr('sensor.ace_2_slot_4','remaining') is not none %} · {{ state_attr('sensor.ace_2_slot_4','remaining') }}%{% endif %}
+                  {{ states('sensor.ace_2_slot_4') }}{% if state_attr('sensor.ace_2_slot_4','remaining') %} · {{ state_attr('sensor.ace_2_slot_4','remaining') }}%{% endif %}
                 icon: mdi:printer-3d-nozzle
                 badge_icon: >-
                   {{ 'mdi:check-circle' if state_attr('sensor.ace_2_slot_4','loaded') else '' }}
