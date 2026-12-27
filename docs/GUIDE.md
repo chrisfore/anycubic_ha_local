@@ -419,9 +419,11 @@ them to the running job and ignores them when idle.
 
 The ACE updates every 30 seconds. Everything else updates right away.
 
-**Slot 1–4 remaining** is the percent of filament left, as the ACE reports it. It comes from the
-tag on an Anycubic spool. Without that tag, or when you set the slot by hand, the ACE does not know
-it and the sensor says unknown; some units do not send it at all. Put a new spool in while the
+**Slot 1–4 remaining** is the percent of filament left, as the ACE estimates it. Anycubic says the
+ACE 2 Pro measures how much filament moves for each turn of the tag on the spool: a full spool gives
+more per turn than an almost empty one. So it needs a spool with a tag the ACE can read, and it can
+be off with a tangled or non-standard spool. Without such a tag, or when you set the slot by hand,
+the sensor says unknown; some units do not send the percent at all. Put a new spool in while the
 printer is idle: during a print the ACE can keep showing the old one.
 
 ## Print events and notifications
