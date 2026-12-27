@@ -287,6 +287,18 @@ _PROGRESS_FIELDS = {
 }
 
 
+def apply_settings(state: PrinterState, data: dict) -> None:
+    """Fold the speed mode out of the answer to a settings change into `state`, in place.
+
+    The answer to a `print`/`update` command names the mode the printer is in now, whatever
+    was changed, about a quarter of a second later. `info` says so only at the next poll.
+    """
+    settings = data.get("settings")
+    mode = settings.get("print_speed_mode") if isinstance(settings, dict) else None
+    if type(mode) is int and 1 <= mode <= 3:
+        state.print_speed_mode = mode
+
+
 def apply_progress(state: PrinterState, data: dict) -> bool:
     """Fold a `print` progress report into the state we already hold.
 

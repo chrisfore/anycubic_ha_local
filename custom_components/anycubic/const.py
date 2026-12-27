@@ -92,6 +92,21 @@ ACE_MODEL_NAMES: dict[str, str] = {
     "40002": "ACE 2",
 }
 
+# print_speed_mode on the wire. 1/2/3 confirmed from the live capture.
+SPEED_MODES: dict[int, str] = {1: "silent", 2: "standard", 3: "sport"}
+# What each mode does to the print's speed, in percent, only where it was measured (S1 Max,
+# firmware 2.7.1.4): another model may differ, so none is given for it.
+SPEED_PERCENT: dict[str, dict[str, int]] = {
+    "20029": {"silent": 50, "standard": 100, "sport": 130},
+}
+SPEED_NEEDS_JOB = "The printer only accepts speed changes while a print is running."
+
+
+def speed_mode(value) -> str | None:
+    """The mode's name; None for anything but a known number (a misbehaving printer)."""
+    return SPEED_MODES.get(value) if type(value) is int else None
+
+
 # Enclosed printers (KS1 / KS1 Max): chamber temperature, box/chamber fan, and chamber light are
 # real hardware only here. On open-frame Kobra models those fields are absent or no-ops.
 ENCLOSED_MODELS: frozenset[str] = frozenset({"20025", "20029"})

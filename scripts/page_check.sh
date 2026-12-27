@@ -22,8 +22,11 @@ mkdir -p "$out"
 rm -f "$out/page_check.rc"
 : > "$log"
 port=$((18500 + RANDOM % 400))
+# Cases running at once, each with a stub, a port and a browser of its own.
+slots="${PAGE_CHECK_SLOTS:-3}"
 notice_text="Open this page from OrcaSlicer's Device tab, with the API key set, or add #key= and a Home Assistant token to the Device UI address."
-bad=0
+rm -f "$out"/case-*.res
+started=0
 
 # case <name> <budget ms> '<stub json>' <check...>; checks: api=N api>=N r401=N keyless=N
 # notice (the "Open this page…" text shown) nonotice camoff (the camera box says Camera
@@ -38,10 +41,20 @@ bad=0
 # carried key k) hashkept (the probe saw the address still ending in the #key= fragment the
 # case opened it with) loads=N (times the page itself was loaded)
 # A case run as suffix='#key=...' case_run ... opens the page with that fragment.
+# Every case but those named motion-* asks for reduced motion: the drawing is then made once
+# per change, not 30 times a second.
 suffix=""
 case_run() {
-    local name=$1 budget=$2 cfg=$3
-    shift 3
+    while [ "$(jobs -rp | wc -l)" -ge "$slots" ]; do wait -n; done
+    case_one "$port" "$@" &
+    port=$((port + 1))
+    started=$((started + 1))
+}
+case_one() {
+    local port=$1 name=$2 budget=$3 cfg=$4
+    shift 4
+    local motion=--force-prefers-reduced-motion
+    case $name in motion-*) motion=--disable-gpu ;; esac
     local req="$out/req-$name.txt" dom="$out/dom-$name.html"
     : > "$req"
     "$python" -I "$stub" "$port" "$req" "$cfg" > "$out/stub-$name.log" 2>&1 &
@@ -53,12 +66,16 @@ case_run() {
     done
     : > "$req"
     : > "$req.posts"
-    timeout 240 "$chromium" --headless --no-sandbox --disable-gpu \
+    # Browsers that share a profile wait for each other.
+    local profile
+    profile=$(mktemp -d "${TMPDIR:-/tmp}/page-check-XXXXXX")
+    timeout 240 "$chromium" --headless --no-sandbox --disable-gpu $motion \
+        --user-data-dir="$profile" \
         --virtual-time-budget="$budget" --dump-dom \
         "http://127.0.0.1:$port/api/anycubic/octoprint/SER-1$suffix" > "$dom" 2> /dev/null
     kill "$pid"
     wait "$pid" 2> /dev/null
-    port=$((port + 1))
+    rm -rf "$profile"
 
     local api r401 keyless unknown message camnote
     api=$(grep -c ' /api/anycubic/octoprint/SER-1/api/' "$req")
@@ -99,7 +116,7 @@ case_run() {
             hashkept) case $address in *"$suffix") ;; *) ok=0 ;; esac
                 [ -n "$address" ] || ok=0 ;;
             loads=*) [ "$(grep -c '^GET /api/anycubic/octoprint/SER-1 ' "$req")" -eq "${check#loads=}" ] || ok=0 ;;
-            nohash) case $address in "http://127.0.0.1:$((port - 1))/api/anycubic/octoprint/SER-1") ;;
+            nohash) case $address in "http://127.0.0.1:$port/api/anycubic/octoprint/SER-1") ;;
                     *) ok=0 ;; esac ;;
             notindom=*) sed 's/<div id="stub-address">[^<]*<\/div>//' "$dom" \
                     | grep -qF -- "${check#notindom=}" && ok=0 ;;
@@ -122,14 +139,13 @@ case_run() {
             noposts) [ "$posts" -eq 0 ] || ok=0 ;;
             posts=*) [ "$posts" -eq "${check#posts=}" ] || ok=0 ;;
             msg=*) [ "$message" = "${check#msg=}" ] || ok=0 ;;
-            *) echo "unknown check $check" >> "$log"; ok=0 ;;
+            *) echo "unknown check $check" >&2; ok=0 ;;
         esac
     done
     echo "$name: api=$api r401=$r401 keyless=$keyless keys='$keys' address='$address'" \
         "other=$unknown message='$message'" \
         "camnote='$camnote' ace=$ace dashed=$dashed styled=$styled posts=$posts" \
-        "light='$lamp' lighttext='$lamptext' expect: $* -> $([ $ok = 1 ] && echo OK || echo FAIL)" >> "$log"
-    [ $ok = 1 ] || bad=$((bad + 1))
+        "light='$lamp' lighttext='$lamptext' expect: $* -> $([ $ok = 1 ] && echo OK || echo FAIL)" > "$out/case-$name.res"
 }
 
 # A plain browser: no wrapper, so not one API call.
@@ -240,6 +256,64 @@ suffix='#key=wrong-token-0123456789abcd' case_run fragment-wrong 20000 \
     '{"inject": "none", "probe": true}' api=1 r401=1 notice camoff hashkept \
     notindom=wrong-token
 
-echo "done, $bad failed" >> "$log"
+# The print speed: the switch moves when the printer says so, not on the click.
+case_run speed-click 12000 '{"inject": "early", "click": ["#speed-sport"]}' posts=1 r401=0 \
+    'posted=/speed {"mode": "sport"}' 'text=class="capsule sport"' 'notext=Waiting for the printer' \
+    'text=130%' nonotice only-known
+case_run speed-slow 7500 '{"inject": "early", "speed": "slow", "click": ["#speed-sport"]}' posts=1 \
+    'text=class="capsule standard"' 'text=Waiting for the printer'
+case_run speed-slow-done 16000 '{"inject": "early", "speed": "slow", "click": ["#speed-sport"]}' posts=1 \
+    'text=class="capsule sport"' 'notext=Waiting for the printer' msg=
+# A printer that ignores the change: said so, and the switch still where the printer is. One
+# change at a time meanwhile.
+case_run speed-stuck 19000 '{"inject": "early", "speed": "stuck", "click": ["#speed-sport",
+    "#speed-silent"]}' posts=1 'text=class="capsule standard"' 'notext=Waiting for the printer' \
+    'msg=The printer has not confirmed the new speed.'
+case_run speed-same 12000 '{"inject": "early", "click": ["#speed-standard"]}' noposts
+case_run speed-idle 12000 '{"inject": "early", "job": "idle", "click": ["#speed-sport"]}' noposts \
+    'text=Available during a print' 'text=No print running'
+case_run speed-nopercent 12000 '{"inject": "early", "speed": "nopercent"}' 'notext=130%' text=Sport
+case_run speed-none 12000 '{"inject": "early", "speed": "none"}' 'text=id="speed" hidden=""' \
+    'notext=Available during a print</p><p' r401=0
+case_run speed-403 9000 '{"inject": "early", "post403": true, "click": ["#speed-sport"]}' \
+    'msg=Only an administrator can control the printer.' 'text=class="capsule standard"' \
+    'notext=Waiting for the printer' posts=1
+
+# The three looks.
+case_run look-first 12000 '{"inject": "early"}' 'text=<body class="mountain">' noposts
+case_run look-kept 12000 '{"inject": "early", "look": "dials"}' 'text=<body class="dials">' noposts
+case_run look-click 12000 '{"inject": "early", "click": ["#look-dials"]}' posts=1 \
+    'posted=/look {"look": "dials"}' 'text=<body class="dials">' r401=0
+case_run look-basic 12000 '{"inject": "early", "click": ["#look-basic", "#speed-sport", "#zoom"]}' posts=2 \
+    'posted=/look {"look": "basic"}' 'posted=/speed {"mode": "sport"}' 'text=class="capsule sport"' \
+    'text=<body class="basic big">' 'text=<progress id="bar"' r401=0
+case_run look-403 9000 '{"inject": "early", "post403": true, "click": ["#look-dials"]}' \
+    'msg=Only an administrator can control the printer.' 'text=<body class="mountain">'
+# With the drawing moving, and in a browser that cannot draw: the buttons work all the same.
+case_run motion-mountain 8000 '{"inject": "early", "click": ["#light"]}' \
+    'text=<body class="mountain">' posts=1 lightoff
+case_run motion-dials 8000 '{"inject": "early", "look": "dials", "click": ["#light"]}' \
+    'text=<body class="dials">' posts=1 lightoff
+case_run no-canvas 12000 '{"inject": "early", "nocanvas": true, "click": ["#light"]}' \
+    'text=<body class="flat mountain">' 'text=id="percent">42%' posts=1 lightoff
+
+# The video: a click opens it large, Escape or a click closes it, and a window of its own gets
+# the same guarded address.
+case_run video-large 9000 '{"inject": "early", "click": ["#zoom"]}' 'text=<body class="mountain big">' \
+    noposts
+case_run video-closed 9000 '{"inject": "early", "click": ["#zoom", "#zoom"]}' \
+    'text=<body class="mountain">'
+case_run video-window 9000 '{"inject": "early", "opened": true, "click": ["#zoom", "#viewer-window"]}' \
+    'text=/api/camera_proxy_stream/camera.stub?token=stub _blank noopener,width=1280,height=760' \
+    'text=<body class="mountain">' only-known
+case_run video-none 9000 '{"inject": "early", "camera": "/api/states", "click": ["#zoom"]}' camoff \
+    'text=<body class="mountain">' only-known
+
+wait
+cat "$out"/case-*.res >> "$log"
+# A case that wrote no line counts as failed.
+good=$(grep -l -- '-> OK$' "$out"/case-*.res | wc -l)
+bad=$((started - good))
+echo "done, $bad failed of $started" >> "$log"
 echo "$bad" > "$out/page_check.rc"
 [ "$bad" -eq 0 ]

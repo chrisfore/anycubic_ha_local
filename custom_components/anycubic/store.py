@@ -1,8 +1,9 @@
 """What printing from Home Assistant remembers about each printer, across restarts.
 
 A small JSON file per config entry, with no file contents in it: the last file Home Assistant
-sent, and the prepared print whose end it is waiting for. Anything missing or malformed in
-it is read the safe way: as no last file, and as no print of its own to clear.
+sent, the prepared print whose end it is waiting for, and the printer page's look. Anything
+missing or malformed in it is read the safe way: as no last file, as no print of its own to
+clear, and as the default look.
 
 The bed flag is not kept. Every load of the entry starts with the bed needing clearing:
 whatever the printer did while Home Assistant was not running, nobody saw it, and a stored
@@ -146,6 +147,10 @@ class ArmedJob:
                    resumed=flags[2])
 
 
+# The printer page's looks, the default first.
+PAGE_LOOKS = ("mountain", "dials", "basic")
+
+
 @dataclass
 class PrintState:
     """The state, as it is in memory. The defaults are the safe ones."""
@@ -155,17 +160,24 @@ class PrintState:
     last_file: LastFile | None = None
     # The prepared print whose end Home Assistant is waiting for, if there is one.
     armed: ArmedJob | None = None
+    # How the printer page looks (octoprint.py).
+    look: str = PAGE_LOOKS[0]
 
     def as_dict(self) -> dict:
-        return {"last_file": None if self.last_file is None else self.last_file.as_dict(),
-                "armed": None if self.armed is None else self.armed.as_dict()}
+        out = {"last_file": None if self.last_file is None else self.last_file.as_dict(),
+               "armed": None if self.armed is None else self.armed.as_dict()}
+        if self.look != PAGE_LOOKS[0]:
+            out["look"] = self.look
+        return out
 
     @classmethod
     def from_dict(cls, data) -> PrintState:
         """The stored state, with the bed needing clearing whatever was stored before."""
         last_file = data.get("last_file") if isinstance(data, dict) else None
         armed = data.get("armed") if isinstance(data, dict) else None
-        return cls(last_file=None if last_file is None else LastFile.from_dict(last_file),
+        look = data.get("look") if isinstance(data, dict) else None
+        return cls(look=look if look in PAGE_LOOKS else PAGE_LOOKS[0],
+                   last_file=None if last_file is None else LastFile.from_dict(last_file),
                    armed=None if armed is None else ArmedJob.from_dict(armed))
 
 

@@ -20,9 +20,12 @@ What it answers (the OctoPrint 1.x REST API, the part slicers and dashboards use
 * ``POST /api/job``: ``start`` (print the last file again), ``cancel``, ``pause``
 * ``GET  /api/anycubic/camera``: the address of the printer's camera through Home
   Assistant's camera proxy, for the page below
-* ``GET  /api/anycubic/status``: the chamber light and the attached ACE units, for the page
-* ``POST /api/anycubic/light``, ``/api/anycubic/ace/drying``, ``/api/anycubic/ace/auto_feed``:
-  the page's light, drying and auto-feed buttons, sent as the matching entities send them
+* ``GET  /api/anycubic/status``: the chamber light, the print speed and the attached ACE
+  units, for the page
+* ``POST /api/anycubic/light``, ``/api/anycubic/speed``, ``/api/anycubic/ace/drying``,
+  ``/api/anycubic/ace/auto_feed``: the page's light, speed, drying and auto-feed buttons,
+  sent as the matching entities send them
+* ``POST /api/anycubic/look``: which of its looks the page has, kept for the printer
 
 The host itself (``GET`` on the base path, with or without a printer) is a small printer
 page: OrcaSlicer's Device tab opens it. The page is static and needs no token; its script
@@ -81,12 +84,18 @@ from .const import (
     ENCLOSED_MODELS,
     MODEL_NAMES,
     SLICER_API_DEFAULT,
+    SPEED_MODES,
+    SPEED_NEEDS_JOB,
+    SPEED_PERCENT,
     ace_device_name,
     box_has_dryer,
+    speed_mode,
 )
 from .coordinator import AnycubicCoordinator
 from .definitions import PRINTER_NUMBERS
+from .device_page import DEVICE_PAGE as DEVICE_PAGE, page as device_page, policy as page_policy
 from .rinkhals_camera import rinkhals_stream_urls
+from .store import PAGE_LOOKS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -872,10 +881,18 @@ def _box_document(coordinator: AnycubicCoordinator, box) -> dict:
     }
 
 
+def _speed_document(coordinator: AnycubicCoordinator) -> dict:
+    return {"mode": speed_mode(coordinator.data.printer.print_speed_mode),
+            "available": coordinator.job_active,
+            "percent": SPEED_PERCENT.get(coordinator.hs.model_id)}
+
+
 def status_document(coordinator: AnycubicCoordinator) -> dict:
     light = _has_light(coordinator)
     on = coordinator.data.light.on if light else None
-    return {"light": {"available": light, "on": on if isinstance(on, bool) else None},
+    return {"look": coordinator.print_state.look,
+            "light": {"available": light, "on": on if isinstance(on, bool) else None},
+            "speed": _speed_document(coordinator),
             "ace": [_box_document(coordinator, box) for box in _attached(coordinator)]}
 
 
@@ -890,7 +907,8 @@ def _whole(value, low: int, high: int, step: int = 1) -> int | None:
 
 
 class StatusView(_OctoView):
-    """GET /api/anycubic/status: the chamber light and the attached ACE units, for the page."""
+    """GET /api/anycubic/status: the chamber light, the print speed and the attached ACE
+    units, for the page."""
 
     path = "/api/anycubic/status"
 
@@ -958,6 +976,41 @@ class LightView(_ButtonView):
         return web.Response(status=204)
 
 
+class SpeedView(_ButtonView):
+    """POST /api/anycubic/speed {"mode": "silent", "standard" or "sport"}, as the speed
+    entity sends it. Not shown as done here: the printer's answer says which mode it is in,
+    and a printer that ignored the change must not read as changed (issue #29)."""
+
+    path = "/api/anycubic/speed"
+
+    async def act(self, coordinator: AnycubicCoordinator, body: dict) -> web.Response:
+        wanted = body.get("mode")
+        value = next((wire for wire, mode in SPEED_MODES.items() if mode == wanted), None)
+        if value is None:
+            return _text(400, "The speed must be silent, standard or sport.")
+        if not coordinator.reachable:
+            return _text(409, _SILENT)
+        if not coordinator.job_active:
+            return _text(409, SPEED_NEEDS_JOB)
+        if not await coordinator.async_send_command("set_speed_mode", value=value):
+            return _text(502, _NOT_SENT)
+        return web.Response(status=204)
+
+
+class LookView(_ButtonView):
+    """POST /api/anycubic/look {"look": "mountain", "dials" or "basic"}: how the page looks,
+    kept for this printer. Nothing goes to the printer, so it may be off."""
+
+    path = "/api/anycubic/look"
+
+    async def act(self, coordinator: AnycubicCoordinator, body: dict) -> web.Response:
+        look = body.get("look")
+        if look not in PAGE_LOOKS:
+            return _text(400, "The look must be mountain, dials or basic.")
+        coordinator.async_set_page_look(look)
+        return web.Response(status=204)
+
+
 class DryingView(_ButtonView):
     """POST /api/anycubic/ace/drying: start (temperature and hours) or stop a box's dryer,
     as the drying switch does with the drying setpoints."""
@@ -1020,11 +1073,6 @@ class AutoFeedView(_ButtonView):
         return web.Response(status=204)
 
 
-# The printer page, read once. Static: it carries no printer data of its own.
-DEVICE_PAGE = (Path(__file__).parent / "device_page.html").read_text(encoding="utf-8")
-_NONCE = "__NONCE__"
-
-
 class PageView(HomeAssistantView):
     """GET on the host itself: the printer page OrcaSlicer's Device tab shows.
 
@@ -1039,22 +1087,18 @@ class PageView(HomeAssistantView):
 
     async def get(self, request: web.Request, printer: str | None = None) -> web.Response:
         nonce = secrets.token_urlsafe(18)
-        policy = (f"default-src 'none'; script-src 'nonce-{nonce}'; "
-                  f"style-src 'nonce-{nonce}'; connect-src 'self'; img-src 'self'; "
-                  "media-src 'self'; base-uri 'none'; form-action 'none'; "
-                  "frame-ancestors 'self'")
         return web.Response(
-            body=DEVICE_PAGE.replace(_NONCE, nonce).encode(),
+            body=device_page(nonce).encode(),
             headers={"Content-Type": "text/html; charset=utf-8",
                      "Cache-Control": "no-store",
                      "X-Content-Type-Options": "nosniff",
                      "Referrer-Policy": "no-referrer",
-                     "Content-Security-Policy": policy})
+                     "Content-Security-Policy": page_policy(nonce)})
 
 
 VIEWS = (VersionView, ServerView, ConnectionView, SettingsView, ProfilesView, PrinterView,
-         JobView, FilesView, UploadView, CameraView, StatusView, LightView, DryingView,
-         AutoFeedView, PageView)
+         JobView, FilesView, UploadView, CameraView, StatusView, LightView, SpeedView,
+         LookView, DryingView, AutoFeedView, PageView)
 
 
 def async_setup_octoprint(hass: HomeAssistant) -> None:

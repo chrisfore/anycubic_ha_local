@@ -49,6 +49,7 @@ from .anycubic_local.models import (
     PrinterState,
     apply_fan,
     apply_progress,
+    apply_settings,
     apply_temperature,
     merge_boxes,
     merge_external_spool,
@@ -790,6 +791,7 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
             # Pushed on every change during a job (and never polled), so it beats `info`
             # to progress/layer/remaining-time by the same margin `tempature` beats it to
             # temperatures. Command acks share this topic and are ignored by the fold.
+            apply_settings(self.data.printer, data)
             known = self.data.printer.filename
             if apply_progress(self.data.printer, data):
                 self._raise_bed_flag("a job's progress was reported")
@@ -1012,6 +1014,12 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
         """Clear the bed's record changed: write it out soon, and tell the entities."""
         self._schedule_print_save()
         self.async_update_listeners()
+
+    @callback
+    def async_set_page_look(self, look: str) -> None:
+        """Keep how the printer page looks. Nothing is sent to the printer."""
+        self.print_state.look = look
+        self._schedule_print_save()
 
     async def async_query_info(self) -> None:
         """Ask the printer how it is, now, between polls."""

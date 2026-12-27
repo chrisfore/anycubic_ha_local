@@ -74,7 +74,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
             "update_success": coordinator.last_update_success,
             # Capability snapshot for adding a new printer model — everything the maintainer needs to
             # support it, and nothing sensitive (model IDs, the printer's own feature/peripheral
-            # inventory, whether a chamber sensor / ACE box is present). See README "My printer isn't
+            # inventory, whether a chamber sensor / ACE box is present). See docs/GUIDE.md "My printer isn't
             # listed". Attach the whole diagnostics file to a "Request support for my printer" issue.
             "capabilities": {
                 "model_id": coordinator.hs.model_id,

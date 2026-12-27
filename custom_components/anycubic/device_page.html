@@ -6,140 +6,850 @@
 <meta name="referrer" content="no-referrer">
 <title>Printer</title>
 <style nonce="__NONCE__">
-  :root {
-    --bg: #f4f5f7; --card: #ffffff; --text: #1d2329; --muted: #66707a; --line: #e3e6ea;
-    --accent: #009688; --warn: #e08a00; --stop: #d64545;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg: #1e2124; --card: #2a2e33; --text: #e8eaed; --muted: #9aa3ad; --line: #3a3f45; }
-  }
-  * { box-sizing: border-box; }
+  @font-face { font-family: "Barlow Condensed"; font-weight: 600; src: url(__FONT_600__) format("woff2"); }
+  @font-face { font-family: "Barlow Condensed"; font-weight: 800; src: url(__FONT_800__) format("woff2"); }
+
+  /* Three looks, one page: Mountain (dark) as written here, Dials (light) under body.dials,
+     and Basic (flat, still, light or dark as the computer is) under body.basic. The video is never drawn over. */
+  :root { --navy: #021742; --surface: #0a2357; --night: #010d27; --slate: #4a5878; --mist: #a9b7d6;
+          --field: #f2f5fa; --red: #ee2a24; --deepred: #d50303;
+          --ink: #fff; --dim: var(--mist); --hot: #ff5a4f; --ring: #fff; --off: var(--slate);
+          --on: #fff; --knob: var(--navy); --tall: 50px; --head: "Barlow Condensed", "Arial Narrow", sans-serif; }
+  body.dials { --ink: var(--navy); --dim: var(--slate); --hot: var(--deepred);
+          --ring: var(--navy); --off: var(--mist); --on: var(--navy); --knob: #fff; }
+  * { box-sizing: border-box; min-width: 0; }
   [hidden] { display: none !important; }
-  body { margin: 0; font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-         background: var(--bg); color: var(--text); }
-  .wrap { max-width: 1100px; overflow-x: hidden; margin: 0 auto; padding: 16px; display: grid; gap: 16px;
-          grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); }
-  @media (max-width: 760px) { .wrap { grid-template-columns: 1fr; } }
-  header { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-  header h1 { font-size: 20px; margin: 0; font-weight: 600; }
-  .pill { padding: 3px 10px; border-radius: 999px; font-size: 13px; font-weight: 600;
-          background: color-mix(in srgb, var(--pill) 18%, transparent); color: var(--pill);
-          --pill: var(--accent); }
-  .pill.paused { --pill: var(--warn); }
-  .pill.offline { --pill: var(--muted); }
-  .pill.error { --pill: var(--stop); }
-  .message { grid-column: 1 / -1; padding: 10px 14px; border-radius: 10px; font-size: 14px;
-             border: 1px solid color-mix(in srgb, var(--stop) 45%, var(--line));
-             background: color-mix(in srgb, var(--stop) 10%, var(--card)); }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
-  .camera { padding: 0; overflow: hidden; align-self: start; }
-  .camera .frame { aspect-ratio: 16 / 9; background: #111;
-                   background-image: linear-gradient(160deg, #2b3036 0%, #15181b 100%);
-                   display: grid; place-items: center; color: #8b949e; font-size: 14px; }
-  .camera .frame img { width: 100%; height: 100%; object-fit: contain; display: block; }
-  .camera .cap { display: flex; justify-content: space-between; padding: 8px 12px; color: var(--muted);
-                 font-size: 13px; border-top: 1px solid var(--line); }
-  .label { color: var(--muted); font-size: 13px; }
-  .file { font-weight: 600; margin: 2px 0 12px; word-break: break-all; }
-  .bar { height: 10px; background: var(--line); border-radius: 5px; overflow: hidden; }
-  .bar > div { height: 100%; width: 0; background: var(--accent); }
-  .row { display: flex; justify-content: space-between; margin-top: 8px; font-size: 14px; }
-  .temps { display: grid; grid-template-columns: repeat(auto-fit, minmax(80px, 1fr)); gap: 8px;
-           margin-top: 4px; }
-  .t { text-align: center; padding: 8px 4px; border: 1px solid var(--line); border-radius: 8px; }
-  .t b { display: block; font-size: 20px; }
-  .t span { color: var(--muted); font-size: 12px; }
-  .buttons { display: flex; gap: 8px; flex-wrap: wrap; }
-  .buttons .ask { flex-basis: 100%; font-weight: 600; }
-  button { flex: 1; padding: 10px; font: inherit; font-weight: 600; border-radius: 8px; cursor: pointer;
-           border: 1px solid var(--line); background: var(--card); color: var(--text); }
-  button:disabled { opacity: 0.45; cursor: default; }
-  button.stop { color: var(--stop); border-color: color-mix(in srgb, var(--stop) 45%, var(--line)); }
-  .side, .left, .stack { display: grid; gap: 16px; align-content: start; }
-  button.lightctl { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .ace .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
-  .ace .head .label { white-space: nowrap; }
-  .ace .meta { color: var(--muted); font-size: 13px; margin-left: auto; }
-  .slots { display: grid; gap: 6px; margin-top: 8px; }
-  .slot { display: grid; grid-template-columns: 22px 18px 1fr auto; align-items: center; gap: 8px;
-          padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; font-size: 14px; }
-  .slot.loaded { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
-  .sw { width: 18px; height: 18px; border-radius: 50%; border: 1px solid rgba(0,0,0,.2); }
-  .sw.none { background: transparent; border: 1px dashed var(--muted); }
-  .slot .n { color: var(--muted); font-size: 12px; }
-  .slot .pct { color: var(--muted); font-size: 13px; }
-  .tag { font-size: 11px; font-weight: 700; color: var(--accent); margin-left: 6px; }
-  .empty { color: var(--muted); }
-  .acectl { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
-  .ctlrow { display: flex; align-items: center; gap: 8px; font-size: 14px; flex-wrap: wrap; }
-  .ctlrow .grow { flex: 1; min-width: 0; }
-  .step { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 8px; }
-  .step button { flex: none; padding: 4px 10px; border: 0; background: transparent; }
-  .step span { min-width: 46px; text-align: center; font-weight: 600; }
-  .ctlrow button.small { flex: none; padding: 6px 12px; margin-left: auto; }
-  button.switch, .lightctl .switch { flex: none; width: 38px; height: 22px; padding: 0; border: 0;
-                  border-radius: 11px; background: var(--line); position: relative; }
-  button.switch::after, .lightctl .switch::after { content: ""; position: absolute; top: 3px; left: 3px;
-                         width: 16px; height: 16px; border-radius: 50%; background: #fff; }
-  button.switch[aria-pressed="true"],
-  .lightctl[aria-pressed="true"] .switch { background: var(--accent); }
-  button.switch[aria-pressed="true"]::after,
-  .lightctl[aria-pressed="true"] .switch::after { left: auto; right: 3px; }
-  footer { grid-column: 1 / -1; color: var(--muted); font-size: 12px; text-align: center; }
+  html, body { margin: 0; min-height: 100%; }
+  body { font: 15px/1.4 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         color: var(--ink); background: var(--navy); color-scheme: dark; overflow-x: hidden; }
+  body.dials { background: linear-gradient(#fff, #f2f5fa 40%, #d4dae8) fixed; color-scheme: light; }
+  h1, h2, dl, dd, p { margin: 0; }
+  h1, h2, dt, dd, button, strong, .t span, .t b, .pill, .step span, .ask, .n, .tag { font-family: var(--head); }
+  h1, h2, dt, button, strong, .t span, .pill, .ask { text-transform: uppercase; letter-spacing: .03em; }
+  h1 { font-size: 27px; font-weight: 800; line-height: 1; }
+  h2 { font-size: 18px; font-weight: 800; line-height: 1.2; }
+  :focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
+
+  /* Buttons: raised silver, and raised red for a stop. All one height (--tall), in rows of
+     three equal columns: the speeds, Pause / Stop / Light, and the drying row line up. */
+  button { font-size: 18px; font-weight: 600; line-height: 1.1; height: var(--tall); padding: 0 10px; white-space: nowrap; border: 0;
+           border-radius: 12px; cursor: pointer; color: var(--navy);
+           background: linear-gradient(#fff, #d4dae8);
+           box-shadow: 0 1px #fff inset, 0 3px 7px rgba(0, 0, 0, .35), 0 0 0 1px rgba(0, 0, 0, .15);
+           transition: opacity .2s .2s, transform .08s; }
+  button:active { transform: translateY(1px); }
+  button:disabled { opacity: .4; cursor: default; transform: none; }
+  button.stop { color: #fff; background: linear-gradient(var(--red), var(--deepred)); }
+
+  /* --- where things stand, Mountain --- */
+  .wrap { display: grid; grid-template-columns: minmax(0, 1fr) 420px; }
+  .stage { position: sticky; top: 0; align-self: start; height: 100vh; min-height: 600px; overflow: hidden;
+           display: flex; flex-direction: column; }
+  #scene { position: absolute; left: 0; top: 0; width: 100%; height: 100%; cursor: grab; touch-action: pan-y; }
+  #scene:active { cursor: grabbing; }
+  header, .times, .message { position: relative; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 22px 30px 0; pointer-events: none; }
+  .file { order: 3; width: 100%; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .looks { margin-left: auto; pointer-events: auto; }
+  .message { margin: 14px 30px 0; }
+  .times { margin-top: auto; padding: 0 30px 24px; display: flex; flex-wrap: wrap; gap: 10px 38px; pointer-events: none; }
+  .side { background: var(--night); min-height: 100vh; display: flex; flex-direction: column; gap: 17px; padding-bottom: 12px; }
+  .side > * { margin: 0 22px; }
+  .side > .frame { margin: 0; }
+  /* Until the first answer says which look: only the header. */
+  #scene, .side, .looks { transition: opacity .5s; }
+  body:not(.mountain):not(.dials):not(.basic) #scene, body:not(.mountain):not(.dials):not(.basic) .side,
+  body:not(.mountain):not(.dials):not(.basic) .looks { opacity: 0; }
+
+  .pill { font-size: 20px; font-weight: 600; line-height: 1; color: var(--ink); }
+  .pill.offline { color: var(--dim); }
+  .pill.paused, .pill.error { color: var(--hot); }
+  .message { padding: 10px 14px; border-radius: 10px; font-size: 14px; color: #fff; background: var(--night);
+             border-left: 5px solid var(--red); }
+  dt { color: var(--dim); font-size: 16px; font-weight: 600; line-height: 1.1; }
+  dd { font-size: 34px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+  .percent { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  /* No drawing in this browser: the number itself. */
+  .flat .percent { position: static; width: auto; height: auto; clip-path: none; padding: 0 30px;
+                   font: 800 120px/1 var(--head); }
+  .flat #scene { display: none; }
+
+  /* --- the video: nothing on top of it; a click opens it large --- */
+  .frame { display: grid; place-items: center; width: 100%; height: auto; aspect-ratio: 16 / 9; padding: 0; overflow: hidden;
+           border-radius: 0; box-shadow: none; background: #0b1220; color: var(--mist); cursor: zoom-in;
+           font: 14px Inter, system-ui, sans-serif; text-transform: none; letter-spacing: 0; }
+  .frame:disabled { opacity: 1; cursor: default; }
+  .frame:active { transform: none; }
+  .frame img { grid-area: 1 / 1; width: 100%; height: 100%; object-fit: contain; display: block; }
+  .viewer { position: fixed; z-index: 30; left: 0; top: 0; width: 100%; height: 100%; background: var(--night);
+            display: flex; align-items: flex-end; justify-content: center; gap: 12px; padding: 11px; }
+  .viewer button { width: 230px; }
+  body.big { overflow: hidden; }
+  body.big .side > .frame, body.big.dials .frame { position: fixed; z-index: 31; left: 0; top: 0; margin: 0; width: 100%;
+            height: calc(100% - 72px); aspect-ratio: auto; border-radius: 0; box-shadow: none; cursor: zoom-out; }
+
+  /* --- the capsule switches: print speed, and the look --- */
+  .capsule { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); background: var(--navy);
+             border-radius: 42px; padding: 6px;
+             box-shadow: inset 0 3px 8px var(--night), 0 0 0 1px rgba(169, 183, 214, .28); }
+  .capsule button { position: relative; padding: 0; border-radius: 36px; background: none; box-shadow: none;
+                    color: var(--mist); transition: color .3s; }
+  .capsule button:active { transform: none; }
+  .capsule button:disabled { opacity: 1; }
+  .thumb { position: absolute; top: 6px; bottom: 6px; left: 6px; border-radius: 36px;
+           background: radial-gradient(circle at 50% 18%, #fff, #d4dae8 50%, #a9b7d6); box-shadow: 0 4px 9px rgba(0, 0, 0, .7);
+           transition: transform .5s cubic-bezier(.3, 1.5, .5, 1), opacity .3s; }
+  .capsule button[aria-pressed="true"] { color: var(--navy); }
+  #speeds { margin-top: 8px; }
+  #speeds .thumb { width: calc((100% - 12px) / 3); opacity: 0; }
+  #speeds.silent .thumb, #speeds.standard .thumb, #speeds.sport .thumb { opacity: 1; }
+  #speeds.standard .thumb { transform: translateX(100%); }
+  #speeds.sport .thumb { transform: translateX(200%); }
+  #speeds strong { display: block; font-size: 20px; font-weight: 800; line-height: 1.05; }
+  #speeds em { display: block; font-style: normal; font-size: 15px; line-height: 1.1; }
+  #speeds em:empty { display: none; }
+  #speeds.sport #speed-sport { color: var(--deepred); }
+  #speeds button.wait { color: #ff5a4f; animation: wait .45s infinite alternate; }
+  @keyframes wait { to { color: #fff; } }
+  .speed.off .capsule { opacity: .5; }
+  .note { font-size: 13px; color: var(--dim); min-height: 21px; padding: 3px 0 0 14px; }
+  .side .note { margin-bottom: -9px; }
+  .looks .thumb { width: calc((100% - 8px) / 3); top: 4px; bottom: 4px; left: 4px; }
+  .looks { padding: 4px; }
+  .looks button { height: 30px; width: 84px; font-size: 15px; }
+  body.dials .looks .thumb { transform: translateX(100%); }
+  body.basic .looks .thumb { transform: translateX(200%); }
+
+  .temps { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 14px; }
+  .t span { display: block; color: var(--dim); font-size: 16px; font-weight: 600; line-height: 1.1; }
+  .t b { display: block; font-size: 38px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+  .t small { display: block; font-size: 13px; color: var(--dim); min-height: 18px; white-space: nowrap; }
+  .t i { display: block; height: 4px; background: var(--surface); }
+  .t i > u { display: block; height: 100%; width: 0; background: #fff; }
+
+  .buttons { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; }
+  .buttons.askbox { grid-auto-flow: row; grid-template-columns: 1fr 1fr; background: var(--navy); color: #fff; padding: 12px;
+             border-radius: 12px; }
+  .ask { grid-column: 1 / -1; font-size: 19px; font-weight: 800; }
+  button.lightctl { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  button.switch, .lightctl .switch { flex: none; position: relative; width: 40px; height: 24px; padding: 0;
+             border-radius: 12px; box-shadow: none; background: var(--off); transition: background .2s; }
+  button.switch::after, .lightctl .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px;
+             border-radius: 50%; background: #fff; transition: transform .2s; }
+  button.switch[aria-pressed="true"] { background: var(--on); }
+  button.switch[aria-pressed="true"]::after { transform: translateX(16px); background: var(--knob); }
+  /* The light's switch is on a silver button, in Mountain and Dials. */
+  .lightctl .switch { background: var(--mist); }
+  .lightctl[aria-pressed="true"] .switch { background: var(--navy); }
+  .lightctl[aria-pressed="true"] .switch::after { transform: translateX(16px); }
+
+  /* --- ACE units --- */
+  .stack { display: grid; gap: 24px; align-content: start; }
+  .ace .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; }
+  .ace .meta { color: var(--dim); font-size: 14px; }
+  .slots { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px 8px; margin: 12px 0 8px; }
+  .slot { text-align: center; color: var(--dim); font-size: 13px; line-height: 1.25; position: relative; }
+  .slot strong { display: block; font-size: 17px; font-weight: 600; line-height: 1.2; overflow: hidden; text-overflow: ellipsis;
+                 white-space: nowrap; }
+  .slot .pct { display: block; }
+  .slot .n { position: absolute; left: 0; right: 0; top: 15px; height: 20px; z-index: 1; font-size: 14px; font-weight: 600;
+             line-height: 20px; color: var(--mist); }
+  /* The spool: its filament's color, the used part covered (--left: percent left on it). */
+  .sw { display: block; position: relative; width: 50px; height: 50px; margin: 0 auto 5px; border-radius: 50%;
+        background-image: conic-gradient(transparent calc(var(--left, 100) * 1%), var(--surface) 0);
+        box-shadow: 0 0 0 1.5px rgba(169, 183, 214, .55); }
+  .sw::after { content: ""; position: absolute; left: 14px; top: 14px; width: 22px; height: 22px; border-radius: 50%;
+               background: var(--night); box-shadow: 0 0 0 1.5px rgba(169, 183, 214, .55); }
+  .sw.none { background-image: none; box-shadow: none; border: 1.5px dashed var(--slate); }
+  .sw.none::after { box-shadow: none; left: 12px; top: 12px; }
+  .slot.loaded strong { color: var(--ink); }
+  .slot.loaded .sw { box-shadow: 0 0 0 3px var(--night), 0 0 0 5px #fff; }
+  .tag { display: block; font-size: 14px; font-weight: 800; letter-spacing: .04em; color: var(--hot); }
+  .acectl { display: grid; gap: 6px; }
+  .ctlrow { display: flex; align-items: center; gap: 8px; }
+  .ctlrow .grow { flex: 1; }
+  .ctlrow.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 4px; }
+  .step { display: flex; align-items: center; justify-content: space-between; height: var(--tall); border-radius: 12px; background: var(--navy); color: #fff;
+          box-shadow: inset 0 2px 5px var(--night), 0 0 0 1px rgba(169, 183, 214, .28); }
+  .step button { flex: none; width: 34px; padding: 0; font-size: 22px; background: none; box-shadow: none; color: #fff; }
+  .step span { text-align: center; font-size: 20px; font-weight: 800; }
+  button.small { grid-column: 3; padding: 0 4px; }
+  footer { margin-top: auto !important; color: var(--dim); font-size: 12px; text-align: center; }
+
+  /* --- where things stand, Dials --- */
+  body.dials .wrap { max-width: 1500px; margin: 0 auto; padding: 16px 26px 14px; min-height: 100vh;
+        column-gap: 34px; grid-template-columns: minmax(350px, 1fr) minmax(0, 1.45fr); grid-template-rows: repeat(6, auto) 1fr auto; }
+  body.dials .stage, body.dials .side { display: contents; }
+  body.dials .side > * { margin: 0; }
+  body.dials header { grid-area: 1 / 1 / 2 / 3; padding: 0; flex-wrap: nowrap; }
+  body.dials .file { order: 0; width: auto; flex: 1; text-align: right; }
+  body.dials .pill:not(.offline) { color: var(--deepred); }
+  body.dials .message { grid-area: 2 / 1 / 3 / 3; margin: 12px 0 0; }
+  body.dials #scene { position: static; grid-area: 3 / 1 / 4 / 3; height: clamp(330px, 36vw, 540px); cursor: default; }
+  body.dials .frame { position: relative; grid-area: 3 / 1 / 4 / 3; justify-self: center; align-self: start; width: 42%;
+        margin-top: 24px; border-radius: 14px; box-shadow: 0 0 0 6px var(--navy), 0 0 0 8px #fff, 0 16px 30px rgba(0, 0, 0, .3); }
+  body.dials .speed { grid-area: 4 / 1; }
+  body.dials #controls { grid-area: 5 / 1; margin-top: 8px; }
+  body.dials #confirm { grid-area: 6 / 1; margin-top: 12px; }
+  body.dials .times { grid-area: 7 / 1; margin: 18px 0 0; padding: 0; align-self: start; gap: 6px 30px; }
+  body.dials dd { font-size: 26px; }
+  body.dials #aces { grid-area: 4 / 2 / 8 / 3; }
+  body.dials footer { grid-area: 8 / 1 / 9 / 3; padding-top: 16px; }
+  body.dials .percent { grid-area: 1 / 1; }
+  body.dials:not(.flat) .temps { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  body.dials.flat .temps { grid-area: 3 / 1 / 4 / 3; margin-top: calc(24vw + 40px); }
+  body.dials .t i { display: none; }
+  body.dials .slots { gap: 12px 14px; }
+  body.dials .slot { text-align: left; }
+  body.dials .sw { width: 100%; height: 34px; border-radius: 9px;
+        background-image: linear-gradient(rgba(255, 255, 255, .45), rgba(255, 255, 255, 0) 45%, rgba(0, 0, 0, .2)),
+                          linear-gradient(90deg, transparent calc(var(--left, 100) * 1%), var(--navy) 0);
+        box-shadow: inset 0 0 0 4px var(--navy), 0 1px #fff; }
+  body.dials .sw::after { display: none; }
+  body.dials .sw.none { background-image: none; box-shadow: none; }
+  body.dials .slot.loaded .sw { box-shadow: inset 0 0 0 4px var(--navy), 0 0 0 2px var(--field), 0 0 0 4px var(--deepred); }
+  body.dials .slot .n { position: static; display: inline; margin-right: 6px; color: var(--slate); }
+  body.dials .slot strong { display: inline; }
+  body.dials .slot .pct { display: inline; margin-left: 6px; }
+  body.dials .tag { display: inline; margin-left: 6px; }
+
+  /* --- Basic --- */
+  #bar { display: none; }
+  body.basic { --head: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; --tall: 44px;
+        --ink: #1d2329; --dim: #5c6670; --hot: #c22525; --ring: #1a5fb4; --off: #aeb6bf; --on: #1a5fb4; --knob: #fff;
+        --page: #f4f5f7; --card: #fff; --line: #d5dae0; --track: #e3e6ea; --pick: #fff;
+        background: var(--page); color-scheme: light; }
+  @media (prefers-color-scheme: dark) {
+    body.basic { --ink: #e8eaed; --dim: #a3acb5; --hot: #ff7b72; --ring: #78aeed; --off: #59616a; --on: #3584e4;
+          --page: #1e2124; --card: #2a2e33; --line: #454b52; --track: #33383e; --pick: #59616a; color-scheme: dark; }
+  }
+  body.basic *, body.basic *::before, body.basic *::after { transition: none !important; animation: none !important; }
+  body.basic #scene { display: none; }
+  body.basic .wrap { display: block; max-width: 1100px; margin: 0 auto; padding: 16px 20px; }
+  body.basic .stage { position: static; height: auto; min-height: 0; display: block; overflow: visible; }
+  body.basic h1, body.basic h2, body.basic dt, body.basic button, body.basic strong, body.basic .t span, body.basic .pill,
+  body.basic .ask { text-transform: none; letter-spacing: 0; }
+  body.basic h1 { font-size: 20px; font-weight: 600; }
+  body.basic h2 { font-size: 15px; font-weight: 600; }
+  body.basic header { padding: 0; }
+  body.basic .pill { font-size: 15px; }
+  body.basic .message { margin: 12px 0 0; color: var(--ink); background: var(--card); }
+  body.basic .percent:not(:empty) { position: static; width: auto; height: auto; clip-path: none; padding: 0; margin-top: 12px;
+        font: 600 26px/1.2 var(--head); }
+  body.basic #bar { display: block; width: 100%; height: 10px; margin: 4px 0 0; accent-color: var(--on); }
+  body.basic #bar[hidden] { display: none !important; }
+  body.basic .times { padding: 0; margin: 10px 0 0; gap: 6px 32px; }
+  body.basic dt { font-size: 13px; font-weight: 400; }
+  body.basic dd { font-size: 17px; font-weight: 600; line-height: 1.3; }
+  body.basic .side { display: grid; min-height: 0; margin-top: 16px; padding: 0; gap: 0 20px; background: none;
+        grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); grid-template-rows: repeat(4, auto) 1fr auto auto; }
+  body.basic .side > * { margin: 0; grid-column: 2; }
+  body.basic .side > .frame { grid-area: 1 / 1 / 6 / 2; align-self: start; padding: 0; border-radius: 8px; box-shadow: none;
+        background: #0b1220; color: #a3acb5; }
+  body.basic .temps { margin-top: 8px; }
+  body.basic #controls, body.basic #confirm { margin-top: 14px; }
+  body.basic #aces { grid-area: 6 / 1 / 7 / 3; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+  body.basic .side > footer { grid-area: 7 / 1 / 8 / 3; padding-top: 14px; }
+  body.basic button { font-size: 14px; padding: 0 9px; border-radius: 8px; color: var(--ink); background: var(--card); box-shadow: inset 0 0 0 1px var(--line); }
+  body.basic button.stop { color: var(--hot); }
+  body.basic .capsule { background: var(--track); border-radius: 10px; box-shadow: none; }
+  body.basic .capsule button { background: none; box-shadow: none; color: var(--dim); border-radius: 7px; }
+  body.basic .capsule button[aria-pressed="true"] { color: var(--ink); }
+  body.basic .capsule button.wait { color: var(--hot); }
+  body.basic .thumb { background: var(--pick); border-radius: 7px; box-shadow: 0 0 0 1px var(--line); }
+  body.basic #speeds strong { font-size: 15px; font-weight: 600; line-height: 1.2; }
+  body.basic #speeds em { font-size: 12px; }
+  body.basic #speeds.sport #speed-sport { color: var(--ink); }
+  body.basic .looks button { height: 28px; font-size: 13px; }
+  body.basic .t span { font-size: 13px; font-weight: 400; }
+  body.basic .t b { font-size: 20px; font-weight: 600; line-height: 1.3; }
+  body.basic .t i { display: none; }
+  body.basic .askbox { background: var(--card); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); border-radius: 8px; }
+  body.basic .ask { font-size: 15px; font-weight: 600; }
+  body.basic .step { background: var(--card); color: var(--ink); border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line); }
+  body.basic .step button { background: none; box-shadow: none; }
+  body.basic .step span { font-size: 15px; font-weight: 600; }
+  body.basic button.switch { background: var(--off); box-shadow: none; border-radius: 12px; }
+  body.basic button.switch[aria-pressed="true"], body.basic .lightctl[aria-pressed="true"] .switch { background: var(--on); }
+  body.basic .lightctl .switch { background: var(--off); }
+  body.basic .slots { gap: 8px; }
+  body.basic .slot { display: grid; grid-template-columns: 24px auto 1fr; align-items: center; gap: 0 8px; padding: 8px 10px;
+        text-align: left; border-radius: 8px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); }
+  body.basic .slot.loaded { box-shadow: inset 0 0 0 2px var(--on); }
+  body.basic .sw, body.basic .slot.loaded .sw { grid-row: 1 / 3; width: 22px; height: 22px; margin: 0; background-image: none;
+        box-shadow: 0 0 0 1px var(--dim); }
+  body.basic .sw::after { display: none; }
+  body.basic .slot .n { position: static; height: auto; font-size: 13px; line-height: 1.2; color: var(--dim); }
+  body.basic .slot strong { font-size: 15px; font-weight: 600; }
+  body.basic .slot .pct { grid-area: 2 / 2 / 3 / 4; }
+  body.basic .tag { grid-area: 2 / 3; font-size: 11px; text-align: right; color: var(--dim); }
+  body.basic .viewer { background: #000; }
+  body.big.basic .side > .frame { border-radius: 0; }
+
+  @media (max-width: 1150px) { body.dials .tag { display: block; margin-left: 0; } }
+  @media (max-width: 379px) { button { font-size: 16px; } #speeds strong { font-size: 18px; } .step button { width: 28px; }
+    body.basic button { font-size: 12px; padding: 0 6px; } body.basic #speeds strong { font-size: 14px; } }
+  @media (max-width: 860px) {
+    .wrap { display: block; }
+    .stage { position: relative; height: 610px; min-height: 0; }
+    header { padding: 14px 16px 0; }
+    .message { margin: 10px 16px 0; }
+    .times { padding: 0 16px 14px; gap: 6px 24px; }
+    dd { font-size: 26px; }
+    .side { min-height: 0; }
+    .side > * { margin: 0 16px; }
+    body.dials .wrap { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: none; padding: 14px 16px; }
+    body.dials header { flex-wrap: wrap; grid-area: 1 / 1; }
+    body.dials .file { order: 3; width: 100%; flex: none; text-align: left; }
+    body.dials .message { grid-area: 2 / 1; }
+    body.dials #scene { grid-area: 3 / 1; height: auto; aspect-ratio: 1 / 1.44; }
+    body.dials .speed { margin-top: 10px; }
+    body.dials .frame { grid-area: 3 / 1; width: calc(100% - 16px); margin-top: 16px; }
+    body.dials #aces { grid-area: 8 / 1; margin-top: 22px; }
+    body.dials footer { grid-area: 9 / 1; }
+    body.dials .slots, body.basic .slots { grid-template-columns: 1fr 1fr; }
+    body.basic .wrap { padding: 14px 16px; }
+    body.basic .side { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
+    body.basic .side > *, body.basic .side > .frame, body.basic #aces, body.basic .side > footer { grid-area: auto; }
+    body.basic .speed { margin-top: 16px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition: none !important; animation: none !important; }
+  }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <header>
-    <h1 id="name">Printer</h1>
-    <span class="pill offline" id="pill">Loading</span>
-  </header>
+  <div class="stage">
+    <canvas id="scene" aria-hidden="true"></canvas>
+    <header>
+      <h1 id="name">Printer</h1>
+      <span class="pill offline" id="pill">Loading</span>
+      <span class="file" id="file"></span>
+      <div class="capsule looks" role="group" aria-label="Look">
+        <span class="thumb"></span>
+        <button type="button" id="look-mountain" aria-pressed="true">Mountain</button>
+        <button type="button" id="look-dials" aria-pressed="false">Dials</button>
+        <button type="button" id="look-basic" aria-pressed="false">Basic</button>
+      </div>
+    </header>
+    <div class="message" id="message" role="alert" hidden></div>
+    <div class="percent" id="percent"></div>
+    <progress id="bar" max="100" value="0" aria-label="Progress" hidden></progress>
+    <dl class="times" id="times" hidden>
+      <div><dt>Time left</dt><dd id="left">&ndash;</dd></div>
+      <div><dt>Elapsed</dt><dd id="elapsed">&ndash;</dd></div>
+      <div id="layer-box" hidden><dt>Layer</dt><dd id="layer"></dd></div>
+    </dl>
+  </div>
 
-  <div class="message" id="message" role="alert" hidden></div>
+  <div class="side">
+    <button type="button" class="frame" id="zoom" aria-label="Open the video large" disabled><span id="camnote">Loading the camera</span><img id="cam" alt="Live camera" hidden></button>
 
-  <div class="left">
-    <div class="card camera">
-      <div class="frame" id="frame"><span id="camnote">Loading the camera</span><img id="cam" alt="Live camera" hidden></div>
-      <div class="cap"><span>Camera</span><span id="source"></span></div>
-    </div>
+    <section class="speed off" id="speed" hidden>
+      <h2>Print speed</h2>
+      <div class="capsule" id="speeds" role="group" aria-label="Print speed">
+        <span class="thumb"></span>
+        <button type="button" id="speed-silent" aria-pressed="false" disabled><strong>Silent</strong><em></em></button>
+        <button type="button" id="speed-standard" aria-pressed="false" disabled><strong>Standard</strong><em></em></button>
+        <button type="button" id="speed-sport" aria-pressed="false" disabled><strong>Sport</strong><em></em></button>
+      </div>
+      <p class="note" id="speed-note" role="status"></p>
+    </section>
 
-    <div class="card buttons" id="controls">
+    <section class="temps" aria-label="Temperatures">
+      <div class="t"><span>Nozzle</span><b id="nozzle">&ndash;</b><small id="nozzle-target"></small><i><u id="nozzle-bar"></u></i></div>
+      <div class="t"><span>Bed</span><b id="bed">&ndash;</b><small id="bed-target"></small><i><u id="bed-bar"></u></i></div>
+      <div class="t" id="chamber-box" hidden><span>Chamber</span><b id="chamber">&ndash;</b><small id="chamber-target"></small><i><u id="chamber-bar"></u></i></div>
+    </section>
+
+    <div class="buttons" id="controls">
       <button type="button" id="pause" disabled>Pause</button>
       <button type="button" class="stop" id="stop" disabled>Stop</button>
       <button type="button" class="lightctl" id="light" aria-pressed="false" aria-label="Light" hidden><span>Light</span><span class="switch"></span></button>
     </div>
 
-    <div class="card buttons" id="confirm" hidden>
+    <div class="buttons askbox" id="confirm" hidden>
       <div class="ask">Stop this print?</div>
       <button type="button" class="stop" id="stop-yes">Stop</button>
       <button type="button" id="stop-no">Keep printing</button>
     </div>
-  </div>
-
-  <div class="side">
-    <div class="card">
-      <div class="label">File</div>
-      <div class="file" id="file">Idle</div>
-      <div class="bar"><div id="bar"></div></div>
-      <div class="row"><span><b id="percent"></b></span><span id="layer"></span></div>
-      <div class="row"><span class="label">Time left</span><span id="left">&ndash;</span></div>
-      <div class="row"><span class="label">Elapsed</span><span id="elapsed">&ndash;</span></div>
-    </div>
-
-    <div class="card">
-      <div class="label">Temperatures</div>
-      <div class="temps">
-        <div class="t"><b id="nozzle">&ndash;</b><span id="nozzle-label">Nozzle</span></div>
-        <div class="t"><b id="bed">&ndash;</b><span id="bed-label">Bed</span></div>
-        <div class="t" id="chamber-box" hidden><b id="chamber">&ndash;</b><span id="chamber-label">Chamber</span></div>
-      </div>
-    </div>
 
     <div class="stack" id="aces" hidden></div>
-  </div>
 
-  <footer>Anycubic Local Control &middot; Home Assistant &middot; updates every few seconds</footer>
+    <footer>Anycubic Local Control &middot; Home Assistant &middot; updates every few seconds<span id="source"></span></footer>
+  </div>
 </div>
+<div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-label="Live camera" hidden>
+  <button type="button" id="viewer-window">Open in a separate window</button>
+  <button type="button" id="viewer-close">Close</button>
+</div>
+<script nonce="__NONCE__">
+(function () {
+  "use strict";
+  /* The drawing, apart from the controls: they tell it what to show by a "scene" event, and
+     an error in here only takes the drawing away (the page then shows the number itself).
+     Mountain: Mount Regan and Sawtooth Lake, Idaho, from public elevation data, cut into
+     layers as a slicer would and built up as far as the print is. Dials: speed, progress
+     and temperatures, set out around the video and never over it. */
+  var MOUNTAIN = __MOUNTAIN__;
+  var FRAME_MS = 32;
+  var canvas = document.getElementById("scene");
+  var video = document.getElementById("zoom");
+  var g = canvas.getContext && canvas.getContext("2d");
+  var still = window.matchMedia("(prefers-reduced-motion: reduce)");
+  var FONT = '"Barlow Condensed", "Arial Narrow", sans-serif';
+  var W = 0, H = 0, D = 1, last = 0, broken = false;
+  var S = { look: "", kind: "none", done: 0, moving: false, pace: 0, mode: "", label: "", percent: null,
+            at: null, left: "", layer: "", temps: [] };
+
+  if (!g) { fail(); return; }
+
+  function fail() { broken = true; document.body.classList.add("flat"); }
+  function rgb(c, a) { return "rgba(" + c[0] + "," + c[1] + "," + c[2] + "," + (a === undefined ? 1 : a) + ")"; }
+  function mix(a, b, t) {
+    return a.map(function (v, i) { return Math.round(v + (b[i] - v) * t); });
+  }
+  function limit(v, low, high) { return Math.max(low, Math.min(high, v)); }
+  function blend(kind, stops) {
+    stops.forEach(function (s) { kind.addColorStop(s[0], s[1]); });
+    return kind;
+  }
+  function disc(x, y, rx, ry, fill) {
+    g.fillStyle = fill;
+    g.beginPath();
+    g.ellipse(x, y, rx, ry, 0, 0, 7);
+    g.fill();
+  }
+
+  /* --- Mountain -------------------------------------------------------------------- */
+
+  var LAYERS = MOUNTAIN.n, TILT = 0.43, BINS = 13, HOT = [255, 90, 79];
+  var turn = 0.75, spin = 0, grab = null, walked = 0, sky = null, R = 1, cx = 0, cy = 0, tall = 1;
+
+  /* An outline: its points, the way along it, and which way each side faces. */
+  function outline(list) {
+    var n = list.length / 2, i, d, q = [];
+    var o = { n: n, x: [], y: [], len: [0], p: [] };
+    for (i = 0; i <= n; i += 1) {
+      o.x.push(list[(i % n) * 2] / 1000);
+      o.y.push(list[(i % n) * 2 + 1] / 1000);
+      if (i) { o.len.push(o.len[i - 1] + Math.hypot(o.x[i] - o.x[i - 1], o.y[i] - o.y[i - 1])); }
+    }
+    for (i = 0; i < n; i += 1) {
+      d = o.len[i + 1] - o.len[i] || 1;
+      q.push([(o.y[i + 1] - o.y[i]) / d, -(o.x[i + 1] - o.x[i]) / d]);
+    }
+    o.p = q.map(function (v, k) {
+      var a = q[(k + n - 1) % n], b = q[(k + 1) % n];
+      var x = v[0] * 2 + a[0] + b[0], y = v[1] * 2 + a[1] + b[1], m = Math.hypot(x, y) || 1;
+      return [x / m, y / m];
+    });
+    return o;
+  }
+
+  var layers = MOUNTAIN.layers.map(function (layer) { return layer.map(outline); });
+  var lake = outline(MOUNTAIN.lake);
+  /* The lowest outline is a disc: its sides must face away from the middle. */
+  (function () {
+    var o = layers[0][0], sum = 0, i;
+    for (i = 0; i < o.n; i += 1) { sum += o.p[i][0] * o.x[i] + o.p[i][1] * o.y[i]; }
+    if (sum < 0) {
+      layers.forEach(function (layer) {
+        layer.forEach(function (e) { e.p.forEach(function (v) { v[0] *= -1; v[1] *= -1; }); });
+      });
+    }
+  }());
+
+  var RAMP = [[0, [10, 35, 87]], [0.25, [32, 51, 95]], [0.5, [59, 80, 132]], [0.72, [118, 137, 182]],
+              [0.86, [169, 183, 214]], [1, [255, 255, 255]]];
+  function ramp(f) {
+    var i = 1;
+    while (RAMP[i][0] < f && i < RAMP.length - 1) { i += 1; }
+    return mix(RAMP[i - 1][1], RAMP[i][1], Math.min(1, (f - RAMP[i - 1][0]) / (RAMP[i][0] - RAMP[i - 1][0])));
+  }
+  var TOPS = layers.map(function (_, i) { return rgb(ramp(i / (LAYERS - 1))); });
+  var WALLS = layers.map(function (_, i) {
+    var c = ramp(i / (LAYERS - 1)), out = [], b;
+    for (b = 0; b < BINS; b += 1) {
+      out.push(rgb(mix(mix(c, [1, 13, 39], 0.72), mix(c, [255, 255, 255], 0.32), b / (BINS - 1))));
+    }
+    return out;
+  });
+
+  function sizeMountain() {
+    var small = W < 600, a, i, seed = 7;
+    function random() { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
+    R = Math.min(W * (small ? 0.46 : 0.43), H * (small ? 0.36 : 0.5));
+    cx = W / 2;
+    tall = R * 0.74;
+    cy = small ? H * 0.65 : H * 0.665;
+    sky = document.createElement("canvas");
+    sky.width = canvas.width;
+    sky.height = canvas.height;
+    a = sky.getContext("2d");
+    a.scale(D, D);
+    a.fillStyle = blend(a.createLinearGradient(0, 0, 0, H), [[0, "#010d27"], [0.55, "#021742"], [1, "#0a2357"]]);
+    a.fillRect(0, 0, W, H);
+    for (i = 0; i < 150; i += 1) {
+      a.fillStyle = "rgba(255,255,255," + (0.15 + random() * 0.65) + ")";
+      a.beginPath();
+      a.arc(random() * W, random() * H * 0.62, 0.4 + random() * random() * 1.5, 0, 7);
+      a.fill();
+    }
+    a.fillStyle = blend(a.createRadialGradient(cx, cy, R * 0.2, cx, cy, R * 1.5),
+                        [[0, "rgba(169,183,214,.26)"], [1, "rgba(169,183,214,0)"]]);
+    a.fillRect(0, 0, W, H);
+  }
+
+  function drawMountain(t, dt) {
+    var c, s, h = tall / LAYERS, job = S.kind === "job", small = W < 600, i;
+    if (!grab) {
+      spin *= Math.pow(0.12, dt);
+      turn += (0.1 + spin) * dt;
+    }
+    c = Math.cos(turn);
+    s = Math.sin(turn);
+    /* The layer being printed; all of them when idle, none when nothing is known. */
+    var top = job ? limit(Math.floor(S.done / 100 * LAYERS), 1, LAYERS - 1) : S.kind === "idle" ? LAYERS - 1 : -1;
+    function X(x, y) { return cx + (x * c - y * s) * R; }
+    function Y(x, y, level) { return cy + (x * s + y * c) * R * TILT - level * h; }
+    function loop(o, level) {
+      var k;
+      g.moveTo(X(o.x[0], o.y[0]), Y(o.x[0], o.y[0], level));
+      for (k = 1; k < o.n; k += 1) { g.lineTo(X(o.x[k], o.y[k]), Y(o.x[k], o.y[k], level)); }
+      g.closePath();
+    }
+    function loops(level) {
+      g.beginPath();
+      layers[level].forEach(function (o) { loop(o, level); });
+    }
+    /* A layer's sides that face us, by how much light they get. */
+    function sides(level) {
+      var bins = [], b, m, o, k, x0, y0, x1, y1;
+      for (b = 0; b < BINS; b += 1) { bins.push([]); }
+      layers[level].forEach(function (e) {
+        var nx, ny, j;
+        for (j = 0; j < e.n; j += 1) {
+          nx = e.p[j][0] * c - e.p[j][1] * s;
+          ny = e.p[j][0] * s + e.p[j][1] * c;
+          if (ny > 0) {
+            bins[limit(Math.round((-nx * 0.78 + ny * 0.42 + 0.25) / 1.1 * (BINS - 1)), 0, BINS - 1)].push(e, j);
+          }
+        }
+      });
+      for (b = 0; b < BINS; b += 1) {
+        g.fillStyle = WALLS[level][b];
+        g.beginPath();
+        for (m = 0; m < bins[b].length; m += 2) {
+          o = bins[b][m];
+          k = bins[b][m + 1];
+          x0 = X(o.x[k], o.y[k]) - 0.3;
+          y0 = Y(o.x[k], o.y[k], level);
+          x1 = X(o.x[k + 1], o.y[k + 1]) + 0.3;
+          y1 = Y(o.x[k + 1], o.y[k + 1], level);
+          g.moveTo(x0, y0);
+          g.lineTo(x1, y1);
+          g.lineTo(x1, y1 + h + 0.6);
+          g.lineTo(x0, y0 + h + 0.6);
+        }
+        g.fill();
+      }
+    }
+
+    g.drawImage(sky, 0, 0, W, H);
+    /* The number stands behind the summit. */
+    var words = job ? (S.at === null ? "" : S.at + "%") : S.kind === "idle" ? "IDLE" : "";
+    var size = Math.min(H * (small ? 0.42 : 0.62), W * (words.length > 3 && job ? 0.4 : 0.52));
+    g.textAlign = "center";
+    g.textBaseline = "alphabetic";
+    g.font = "800 " + size + "px " + FONT;
+    g.fillStyle = blend(g.createLinearGradient(0, cy - tall - size * 0.55, 0, cy - tall * 0.1), [[0, "#fff"], [1, "#a9b7d6"]]);
+    g.fillText(words, cx, small ? H * 0.47 : H * 0.17 + size * 0.68);
+    /* The plate. */
+    disc(cx, cy + h * 5, R * 1.13, R * 1.13 * TILT, "rgba(1,13,39,.55)");
+    disc(cx, cy + h * 2.6, R * 1.07, R * 1.07 * TILT, "#4a5878");
+    disc(cx, cy + h, R * 1.07, R * 1.07 * TILT, "#0a2357");
+    g.strokeStyle = "#a9b7d6";
+    g.lineWidth = 1;
+    g.stroke();
+    g.lineJoin = "round";
+    for (i = 0; i <= top; i += 1) {
+      sides(i);
+      g.fillStyle = TOPS[i];
+      loops(i);
+      g.fill("evenodd");
+      g.strokeStyle = i < LAYERS * 0.7 ? "rgba(169,183,214,.3)" : "rgba(255,255,255,.55)";
+      g.lineWidth = 0.6;
+      g.stroke();
+      if (job && i > top - 3) {
+        g.strokeStyle = rgb(HOT, (i - top + 3) * 0.17);
+        g.lineWidth = 1.4;
+        g.stroke();
+      }
+      if (i === MOUNTAIN.lakeAt) {
+        g.fillStyle = blend(g.createLinearGradient(cx - R * 0.5, 0, cx + R * 0.5, 0),
+                            [[0, "#3b5084"], [0.5 + 0.3 * Math.sin(t * 0.5), "#e6ecf8"], [1, "#3b5084"]]);
+        g.beginPath();
+        loop(lake, i);
+        g.fill();
+      }
+    }
+    /* Still to print. */
+    for (i = top + 1; i < LAYERS && S.kind !== "idle"; i += 1) {
+      g.lineWidth = i % 2 ? 0.7 : 1.1;
+      g.strokeStyle = "rgba(96,121,178," + (i % 2 ? 0.4 : 0.9) + ")";
+      loops(i);
+      g.stroke();
+    }
+    if (job) { nozzle(layers[top][0], top, dt, X, Y); }
+  }
+
+  /* The nozzle goes along this layer's outline; what it laid down cools behind it. */
+  function nozzle(o, level, dt, X, Y) {
+    var total = o.len[o.n], N = 46, tail = total * 0.3, k, a, b, v;
+    function at(d) {
+      var low = 0, high = o.n, mid, f;
+      d = ((d % total) + total) % total;
+      while (high - low > 1) {
+        mid = (low + high) >> 1;
+        if (o.len[mid] <= d) { low = mid; } else { high = mid; }
+      }
+      f = (d - o.len[low]) / (o.len[low + 1] - o.len[low] || 1);
+      return [o.x[low] + (o.x[low + 1] - o.x[low]) * f, o.y[low] + (o.y[low + 1] - o.y[low]) * f];
+    }
+    if (S.moving) { walked += dt * 0.42 * S.pace; }
+    g.lineCap = "round";
+    g.globalCompositeOperation = "lighter";
+    for (k = N; k > 0 && S.moving; k -= 1) {
+      a = at(walked - tail * k / N);
+      b = at(walked - tail * (k - 1) / N);
+      v = 1 - k / N;
+      g.strokeStyle = rgb([255, Math.round(60 + 170 * v * v), Math.round(50 + 140 * v * v * v)], v * 0.95);
+      g.lineWidth = 1.5 + v * 3;
+      g.beginPath();
+      g.moveTo(X(a[0], a[1]), Y(a[0], a[1], level));
+      g.lineTo(X(b[0], b[1]), Y(b[0], b[1], level));
+      g.stroke();
+    }
+    a = at(walked);
+    var x = X(a[0], a[1]), y = Y(a[0], a[1], level), r = R * (S.moving ? 0.12 + 0.07 * S.pace : 0.08);
+    g.fillStyle = blend(g.createRadialGradient(x, y, 0, x, y, r),
+                        [[0, "rgba(255,225,210,.95)"], [0.14, "rgba(255,90,79,.6)"], [1, "rgba(238,42,36,0)"]]);
+    g.fillRect(x - r, y - r, r * 2, r * 2);
+    g.globalCompositeOperation = "source-over";
+    var n = Math.max(4, R * 0.021);
+    g.fillStyle = blend(g.createLinearGradient(x - n * 2, 0, x + n * 2, 0), [[0, "#4a5878"], [0.35, "#fff"], [1, "#20335f"]]);
+    g.beginPath();
+    g.moveTo(x - n * 0.3, y - 1);
+    g.lineTo(x + n * 0.3, y - 1);
+    g.lineTo(x + n * 1.4, y - n * 1.9);
+    g.lineTo(x - n * 1.4, y - n * 1.9);
+    g.fill();
+    g.fillRect(x - n * 1.9, y - n * 3.2, n * 3.8, n * 1.35);
+    g.fillRect(x - n * 2.9, y - n * 6.6, n * 5.8, n * 3.2);
+    g.fillStyle = "#ee2a24";
+    g.fillRect(x - n * 2.9, y - n * 4.2, n * 5.8, n * 0.45);
+  }
+
+  /* --- Dials ------------------------------------------------------------------------- */
+
+  var FROM = 2.36, TO = 7.07, needles = {}, MODES = ["silent", "standard", "sport"];
+  function angle(f) { return FROM + (TO - FROM) * f; }
+
+  /* A needle on a spring: it runs past its mark a little and settles. */
+  function needle(key, wanted, dt) {
+    var n = needles[key] || (needles[key] = { v: 0, d: 0 }), i;
+    if (still.matches) { n.v = wanted; n.d = 0; return n.v; }
+    for (i = 0; i < 4; i += 1) {
+      n.d += ((wanted - n.v) * 75 - n.d * 7.5) * dt / 4;
+      n.v += n.d * dt / 4;
+    }
+    n.v = limit(n.v, -0.02, 1.02);
+    return n.v;
+  }
+
+  function write(words, x, y, size, weight, room) {
+    g.font = weight + " " + size + "px " + FONT;
+    g.fillText(words, x, y, room);
+  }
+
+  function dial(x, y, r, o) {
+    var i, a, major, f = o.at;
+    g.save();
+    g.shadowColor = "rgba(0,0,0,.4)";
+    g.shadowBlur = r * 0.1 * D;
+    g.shadowOffsetY = r * 0.05 * D;
+    disc(x, y, r, r, blend(g.createLinearGradient(x - r, y - r, x + r, y + r),
+                          [[0, "#fff"], [0.45, "#a9b7d6"], [0.55, "#4a5878"], [1, "#f2f5fa"]]));
+    g.restore();
+    disc(x, y, r * 0.945, r * 0.945, "#021742");
+    disc(x, y, r * 0.925, r * 0.925, blend(g.createRadialGradient(x, y - r * 0.4, r * 0.1, x, y, r * 0.95),
+                                          [[0, "#0a2357"], [1, "#010d27"]]));
+    g.lineCap = "butt";
+    g.lineWidth = r * 0.055;
+    if (o.zone) {
+      g.strokeStyle = "#ee2a24";
+      g.beginPath();
+      g.arc(x, y, r * 0.86, angle(o.zone), TO);
+      g.stroke();
+    }
+    if (o.fill) {
+      g.strokeStyle = "#fff";
+      g.beginPath();
+      g.arc(x, y, r * 0.86, FROM, angle(limit(f, 0.001, 1)));
+      g.stroke();
+    }
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    g.strokeStyle = "#fff";
+    for (i = 0; i <= o.ticks; i += 1) {
+      a = angle(i / o.ticks);
+      major = i % o.major === 0;
+      g.lineWidth = r * (major ? 0.02 : 0.008);
+      g.beginPath();
+      g.moveTo(x + Math.cos(a) * r * 0.88, y + Math.sin(a) * r * 0.88);
+      g.lineTo(x + Math.cos(a) * r * (major ? 0.76 : 0.81), y + Math.sin(a) * r * (major ? 0.76 : 0.81));
+      g.stroke();
+      if (major && o.scale) {
+        g.fillStyle = "#fff";
+        write(String(Math.round(i / o.ticks * o.scale)), x + Math.cos(a) * r * 0.63, y + Math.sin(a) * r * 0.63, r * 0.16, 600);
+      }
+    }
+    if (o.target !== undefined) {
+      a = angle(limit(o.target, 0, 1));
+      g.strokeStyle = "#ff5a4f";
+      g.lineWidth = r * 0.05;
+      g.beginPath();
+      g.moveTo(x + Math.cos(a) * r * 0.9, y + Math.sin(a) * r * 0.9);
+      g.lineTo(x + Math.cos(a) * r * 0.72, y + Math.sin(a) * r * 0.72);
+      g.stroke();
+    }
+    g.fillStyle = "#fff";
+    write(o.name, x, y + r * o.nameAt, Math.max(12, r * o.nameSize), 600, r * 1.1);
+    write(o.read, x, y + r * o.readAt, r * o.readSize, 800, r * 1.1);
+    (o.lines || []).forEach(function (line, k) { write(line, x, y + r * (0.64 + 0.12 * k), Math.max(11, r * 0.12), 600, r * 0.95); });
+    g.save();
+    g.translate(x, y);
+    g.rotate(angle(f));
+    g.fillStyle = "#ee2a24";
+    g.beginPath();
+    g.moveTo(-r * 0.2, -r * 0.026);
+    g.lineTo(r * 0.8, -r * 0.007);
+    g.lineTo(r * 0.8, r * 0.007);
+    g.lineTo(-r * 0.2, r * 0.026);
+    g.fill();
+    g.restore();
+    disc(x, y, r * 0.095, r * 0.095, blend(g.createRadialGradient(x - r * 0.03, y - r * 0.04, 0, x, y, r * 0.1),
+                                         [[0, "#fff"], [1, "#a9b7d6"]]));
+    g.save();
+    g.beginPath();
+    g.arc(x, y, r * 0.92, 0, 7);
+    g.clip();
+    g.globalAlpha = 0.5;
+    disc(x, y - r * 0.62, r * 0.72, r * 0.36, blend(g.createLinearGradient(0, y - r, 0, y + r * 0.1),
+                                                   [[0, "rgba(169,183,214,.45)"], [1, "rgba(255,255,255,0)"]]));
+    g.restore();
+  }
+
+  function drawDials(t, dt) {
+    var here = canvas.getBoundingClientRect(), box = video.getBoundingClientRect();
+    /* Where the video is, with its border. */
+    var v = { l: box.left - here.left - 10, r: box.right - here.left + 10, b: box.bottom - here.top + 10 };
+    var job = S.kind === "job", stacked = v.l < W * 0.12;
+    var r = stacked ? W * 0.235 : Math.min(v.l / 2 - 14, H / 2 - 18);
+    var y = stacked ? v.b + r + 12 : H / 2;
+    var x1 = stacked ? W * 0.25 : v.l / 2, x2 = stacked ? W * 0.75 : v.r + (W - v.r) / 2;
+    var known = MODES.indexOf(S.mode) >= 0, share = 0;
+    /* Percent only where the model's modes were measured; else the three modes in turn. */
+    if (job && S.moving && known) {
+      share = S.percent && S.percent[S.mode] ? S.percent[S.mode] / 150 : [0.2, 0.5, 0.8][MODES.indexOf(S.mode)];
+      if (!still.matches) { share += Math.sin(t * 31) * 0.0022 + Math.sin(t * 17.3) * 0.002; }
+    }
+    dial(x1, y, r, { at: needle("speed", share, dt), ticks: 30, major: 5, zone: 0.8, scale: S.percent ? 150 : 0,
+                     name: S.percent ? "SPEED %" : "SPEED", nameAt: -0.27, nameSize: 0.135,
+                     read: (S.moving && known ? S.mode : S.label).toUpperCase(), readAt: 0.66, readSize: 0.2 });
+    dial(x2, y, r, { at: needle("done", job ? S.done / 100 : 0, dt), ticks: 50, major: 10, fill: true, scale: 100,
+                     name: "DONE %", nameAt: -0.27, nameSize: 0.135,
+                     read: job && S.at !== null ? S.at + "%" : "–", readAt: 0.45, readSize: 0.32,
+                     lines: job ? [S.left ? S.left + " left" : "", S.layer] : [] });
+    var n = S.temps.length;
+    var small = stacked ? Math.min(W * 0.15, (H - y - r - 18) / 2) : Math.min((H - v.b) / 2 - 8, (v.r - v.l) / (n * 2.2));
+    var step = stacked ? W / Math.max(n, 1) : small * 2.2;
+    S.temps.forEach(function (one, i) {
+      dial((stacked ? W / 2 : (v.l + v.r) / 2) + (i - (n - 1) / 2) * step, H - small - (stacked ? 4 : 10), small,
+           { at: needle(one.name, one.actual === null ? 0 : limit(one.actual / one.top, 0, 1), dt), ticks: 10, major: 5,
+             target: one.target > 0 ? one.target / one.top : undefined,
+             name: one.name.toUpperCase(), nameAt: 0.7, nameSize: 0.17,
+             read: one.actual === null ? "–" : Math.round(one.actual) + "°", readAt: 0.36, readSize: 0.4 });
+    });
+  }
+
+  /* --- one canvas, sharp on any screen, at most about 30 frames a second, and nothing
+     while the page is hidden --- */
+
+  function frame(t, dt) {
+    /* Basic has no drawing, and the video opened large hides it. */
+    if (broken || !W || !S.look || S.look === "basic" || document.body.classList.contains("big")) { return; }
+    try {
+      g.setTransform(D, 0, 0, D, 0, 0);
+      g.clearRect(0, 0, W, H);
+      if (S.look === "dials") { drawDials(t, dt); } else { drawMountain(t, dt); }
+    } catch (error) { fail(); }
+  }
+
+  function measure() {
+    var box = canvas.getBoundingClientRect();
+    if (!box.width || !box.height) { return; }
+    D = Math.min(2, window.devicePixelRatio || 1);
+    W = box.width;
+    H = box.height;
+    canvas.width = Math.round(W * D);
+    canvas.height = Math.round(H * D);
+    try { sizeMountain(); } catch (error) { fail(); }
+    frame(last / 1000, 0);
+  }
+
+  function tick(now) {
+    if (broken || still.matches) { return; }
+    if (!document.hidden && now - last >= FRAME_MS) {
+      var dt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      frame(now / 1000, dt);
+    }
+    window.requestAnimationFrame(tick);
+  }
+
+  window.addEventListener("scene", function (event) {
+    var before = S.look;
+    S = event.detail;
+    if (S.look !== before) { needles = {}; measure(); }
+    if (still.matches) { frame(0, 0); }
+  });
+  canvas.addEventListener("pointerdown", function (e) {
+    if (S.look !== "mountain") { return; }
+    grab = [e.clientX, turn];
+    spin = 0;
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener("pointermove", function (e) {
+    if (!grab) { return; }
+    var next = grab[1] - (e.clientX - grab[0]) / R * 0.9;
+    spin = (next - turn) * 12;
+    turn = next;
+    if (still.matches) { frame(0, 0); }
+  });
+  function letGo() { grab = null; }
+  canvas.addEventListener("pointerup", letGo);
+  canvas.addEventListener("pointercancel", letGo);
+  new ResizeObserver(measure).observe(canvas);
+  if (document.fonts && document.fonts.load) {
+    Promise.all([document.fonts.load("600 20px " + FONT), document.fonts.load("800 20px " + FONT)])
+      .then(function () { frame(last / 1000, 0); }, function () {});
+  }
+  window.requestAnimationFrame(tick);
+}());
+</script>
 <script nonce="__NONCE__">
 (function () {
   "use strict";
@@ -174,6 +884,15 @@
   /* Until the status says where the setpoints are: the integration's defaults. */
   var TEMP_MIN = 35, TEMP_MAX = 65, TEMP_STEP = 5, TEMP_DEFAULT = 45;
   var HOURS_MIN = 1, HOURS_MAX = 12, HOURS_DEFAULT = 4;
+  var LOOKS = ["mountain", "dials", "basic"];
+  var SPEEDS = ["silent", "standard", "sport"];
+  /* A speed change counts as done when the printer says so: asked for every SPEED_ASK_MS,
+     given up on after SPEED_WAIT_MS. */
+  var SPEED_ASK_MS = 1000;
+  var SPEED_WAIT_MS = 10000;
+  var SPEED_UNCONFIRMED = "The printer has not confirmed the new speed.";
+  /* The dials' ends, in degrees. */
+  var TOPS = { nozzle: 320, bed: 120, chamber: 80 };
 
   function $(id) { return document.getElementById(id); }
   function text(id, value) { $(id).textContent = value; }
@@ -190,6 +909,13 @@
   var actionAt = 0;
   var lightOn = null;
   var aces = {};
+  var look = "";
+  var speed = { mode: null, available: false, percent: null };
+  var speedWanted = null;
+  var speedAsked = 0;
+  /* What the drawing shows. */
+  var job = { kind: "none", done: 0, at: null, label: "", left: "", layer: "" };
+  var temps = {};
 
   /* The token in the address (#key=<token>, nothing else), or null. A #key= that is not a
      token is taken out of the address at once, so junk never stays there. */
@@ -301,10 +1027,36 @@
   }
 
   function temperature(key, label, reading) {
-    text(key, degrees(reading && reading.actual));
-    var target = reading && reading.target;
-    text(key + "-label", typeof target === "number" && target > 0
-      ? label + " · " + degrees(target) : label);
+    var actual = reading && number(reading.actual) ? reading.actual : null;
+    var target = reading && number(reading.target) ? reading.target : 0;
+    text(key, degrees(actual));
+    text(key + "-target", target > 0 ? "target " + degrees(target) : "");
+    $(key + "-bar").style.width = (target > 0 && actual !== null
+      ? clamp(actual / target * 100, 0, 100) : 0) + "%";
+    $(key + "-bar").parentNode.style.visibility = target > 0 ? "visible" : "hidden";
+    temps[key] = { name: label, actual: actual, target: target, top: TOPS[key] };
+  }
+
+  /* Tell the drawing what to show: numbers and a few words, nothing else. */
+  function draw() {
+    if (!look) { return; }
+    var moving = state === "Printing";
+    window.dispatchEvent(new CustomEvent("scene", { detail: {
+      look: look, kind: job.kind, done: job.done, at: job.at, label: job.label, left: job.left,
+      layer: job.layer, moving: moving, mode: speed.mode || "", percent: speed.percent,
+      pace: { silent: 0.5, sport: 1.3 }[speed.mode] || 1,
+      temps: Object.keys(temps).map(function (key) { return temps[key]; })
+    } }));
+  }
+
+  function setLook(value) {
+    value = LOOKS.indexOf(value) >= 0 ? value : LOOKS[0];
+    if (value === look) { return; }
+    look = value;
+    LOOKS.forEach(function (name) {
+      document.body.classList.toggle(name, name === look);
+      $("look-" + name).setAttribute("aria-pressed", name === look ? "true" : "false");
+    });
   }
 
   var STATES = {
@@ -327,47 +1079,59 @@
     $("stop-no").disabled = inFlight;
     if (!canStop) { $("confirm").hidden = true; }
     $("light").disabled = inFlight;
+    LOOKS.forEach(function (name) { $("look-" + name).disabled = inFlight || stopped; });
+    SPEEDS.forEach(function (mode) {
+      $("speed-" + mode).disabled = inFlight || !speed.available || speedWanted !== null;
+      $("speed-" + mode).classList.toggle("wait", speedWanted === mode);
+    });
+    text("speed-note", speedWanted !== null ? "Waiting for the printer"
+      : speed.available ? "" : "Available during a print");
+    draw();
     Object.keys(aces).forEach(function (id) { aceButtons(aces[id]); });
   }
 
   function clearJob(label) {
     text("file", label);
-    $("bar").style.width = "0%";
     text("percent", "");
     text("layer", "");
     text("left", DASH);
     text("elapsed", DASH);
+    $("times").hidden = true;
+    $("bar").hidden = true;
+    job = { kind: "none", done: 0, at: null, label: $("pill").textContent, left: "", layer: "" };
   }
 
-  function showJob(job) {
-    var own = job.anycubic || {};
+  function showJob(doc) {
+    var own = doc.anycubic || {};
     if (typeof own.name === "string" && own.name) {
       text("name", own.name);
       document.title = own.name;
     }
-    var known = STATES[job.state] || [String(job.state || DASH), "offline"];
+    var known = STATES[doc.state] || [String(doc.state || DASH), "offline"];
     pill(known[0], known[1]);
-    state = job.state;
-    var active = ["Printing", "Pausing", "Paused", "Cancelling"].indexOf(job.state) >= 0;
+    state = doc.state;
+    var active = ["Printing", "Pausing", "Paused", "Cancelling"].indexOf(doc.state) >= 0;
     if (!active) {
-      clearJob("Idle");
+      clearJob(doc.state === "Operational" ? "No print running" : "");
+      if (doc.state === "Operational") { job.kind = "idle"; }
       return;
     }
-    var file = job.job && job.job.file && job.job.file.display;
+    var file = doc.job && doc.job.file && doc.job.file.display;
     text("file", typeof file === "string" && file ? file : DASH);
-    var done = job.progress && job.progress.completion;
-    if (typeof done === "number" && isFinite(done)) {
-      done = Math.max(0, Math.min(100, done));
-      $("bar").style.width = done + "%";
-      text("percent", Math.round(done) + "%");
-    } else {
-      $("bar").style.width = "0%";
-      text("percent", "");
-    }
-    text("layer", typeof own.layer === "number" && typeof own.layers === "number" && own.layers > 0
-      ? "Layer " + own.layer + " of " + own.layers : "");
+    var done = doc.progress && doc.progress.completion;
+    done = number(done) ? Math.min(100, done) : null;
+    text("percent", done === null ? "" : Math.round(done) + "%");
+    var layer = number(own.layer) && number(own.layers) && own.layers > 0
+      ? own.layer + " of " + own.layers : "";
+    text("layer", layer);
+    $("layer-box").hidden = !layer;
     text("left", minutes(own.left_minutes));
     text("elapsed", minutes(own.elapsed_minutes));
+    $("times").hidden = false;
+    $("bar").value = done || 0;
+    $("bar").hidden = false;
+    job = { kind: "job", done: done || 0, at: done === null ? null : Math.round(done), label: known[0],
+            left: number(own.left_minutes) ? minutes(own.left_minutes) : "", layer: layer ? "Layer " + layer : "" };
   }
 
   function showTemperatures(doc) {
@@ -375,7 +1139,7 @@
     temperature("nozzle", "Nozzle", t.tool0);
     temperature("bed", "Bed", t.bed);
     $("chamber-box").hidden = !t.chamber;
-    if (t.chamber) { temperature("chamber", "Chamber", t.chamber); }
+    if (t.chamber) { temperature("chamber", "Chamber", t.chamber); } else { delete temps.chamber; }
   }
 
   function noCamera(note) {
@@ -385,6 +1149,21 @@
     img.removeAttribute("src");
     text("camnote", note);
     $("camnote").hidden = false;
+    $("zoom").disabled = true;
+    viewer(false);
+  }
+
+  /* The video large, over the page. The same picture, moved: no second stream. */
+  function viewer(open) {
+    document.body.classList.toggle("big", open);
+    $("viewer").hidden = !open;
+    $("zoom").setAttribute("aria-label", open ? "Close the large video" : "Open the video large");
+  }
+
+  /* The video in a window of its own, where the program showing this page allows one. */
+  function cameraWindow(url) {
+    if (!cameraAddress(url)) { return; }
+    window.open(url, "_blank", "noopener,width=1280,height=760");
   }
 
   function trouble(value) {
@@ -392,9 +1171,10 @@
     state = null;
     pill("Error", "error");
     message(value);
-    clearJob(DASH);
+    clearJob("");
     showTemperatures(null);
     showStatus(null);
+    if (!look) { setLook(""); }
     if (!cameraShown) { noCamera(CAMERA_OFF); }
     buttons();
   }
@@ -469,7 +1249,7 @@
       return resp.json().then(function (doc) {
         if (stopped) { return; }
         var url = doc && doc.url;
-        text("source", doc && typeof doc.source === "string" ? doc.source : "");
+        text("source", doc && typeof doc.source === "string" && doc.source ? " · " + doc.source : "");
         if (!cameraAddress(url)) {
           noCamera(CAMERA_OFF);
           return;
@@ -478,6 +1258,7 @@
         if (img.getAttribute("src") !== url) { img.src = url; }
         img.hidden = false;
         $("camnote").hidden = true;
+        $("zoom").disabled = false;
         cameraShown = true;
       });
     }).catch(function () {
@@ -497,16 +1278,18 @@
     actionAt = Date.now();
   }
 
-  /* Every button goes through here: one request at a time, all buttons disabled meanwhile. */
+  /* Every button goes through here: one request at a time, all buttons disabled meanwhile.
+     The promise it gives tells whether the request was taken. */
   function post(rel, body) {
     if (inFlight || stopped) { return; }
     inFlight = true;
     message("");
     actionAt = 0;
     buttons();
-    call(rel, { method: "POST", body: body }).then(function (resp) {
+    var taken = false;
+    return call(rel, { method: "POST", body: body }).then(function (resp) {
       if (resp.status === 401) { stop(); return null; }
-      if (resp.ok) { return null; }
+      if (resp.ok) { taken = true; return null; }
       return refusal(resp).then(answered);
     }).catch(function () {
       if (!stopped) { answered(UNREACHABLE); }
@@ -515,7 +1298,13 @@
       $("confirm").hidden = true;
       buttons();
       poll();
+      return taken && !stopped;
     });
+  }
+
+  /* What to do once a request was taken; nothing when it was refused or never sent. */
+  function after(sent, then) {
+    if (sent) { sent.then(function (taken) { if (taken) { then(); buttons(); } }); }
   }
 
   $("pause").addEventListener("click", function () {
@@ -534,6 +1323,67 @@
   $("light").addEventListener("click", function () {
     post("api/anycubic/light", { on: lightOn !== true });
   });
+
+  LOOKS.forEach(function (name) {
+    $("look-" + name).addEventListener("click", function () {
+      if (look === name) { return; }
+      after(post("api/anycubic/look", { look: name }), function () { setLook(name); });
+    });
+  });
+
+  $("zoom").addEventListener("click", function () { viewer($("viewer").hidden); });
+  $("viewer-close").addEventListener("click", function () { viewer(false); });
+  $("viewer-window").addEventListener("click", function () {
+    cameraWindow($("cam").getAttribute("src"));
+    viewer(false);
+  });
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") { viewer(false); }
+  });
+
+  /* --- the print speed --------------------------------------------------------------- */
+
+  /* The switch stays where the printer is until the printer itself reports the new speed:
+     one that ignores the change must not read as changed. */
+  SPEEDS.forEach(function (mode) {
+    $("speed-" + mode).addEventListener("click", function () {
+      if (speed.mode === mode) { return; }
+      after(post("api/anycubic/speed", { mode: mode }), function () {
+        speedWanted = mode;
+        speedAsked = Date.now();
+        window.setTimeout(askSpeed, SPEED_ASK_MS);
+      });
+    });
+  });
+
+  function askSpeed() {
+    if (stopped || speedWanted === null) { return; }
+    if (Date.now() - speedAsked >= SPEED_WAIT_MS) {
+      speedWanted = null;
+      answered(SPEED_UNCONFIRMED);
+      buttons();
+      return;
+    }
+    poll();
+    window.setTimeout(askSpeed, SPEED_ASK_MS);
+  }
+
+  function showSpeed(doc) {
+    var known = !!doc && typeof doc === "object";
+    var percent = known && doc.percent && typeof doc.percent === "object" ? doc.percent : null;
+    speed = { mode: known && SPEEDS.indexOf(doc.mode) >= 0 ? doc.mode : null,
+              available: known && doc.available === true, percent: percent };
+    if (!speed.available || speed.mode === speedWanted) { speedWanted = null; }
+    $("speed").hidden = !known;
+    $("speed").className = speed.available ? "speed" : "speed off";
+    $("speeds").className = "capsule " + (speed.mode || "");
+    SPEEDS.forEach(function (mode) {
+      var one = $("speed-" + mode);
+      one.setAttribute("aria-pressed", speed.mode === mode ? "true" : "false");
+      one.querySelector("em").textContent = percent && number(percent[mode])
+        ? Math.round(percent[mode]) + "%" : "";
+    });
+  }
 
   /* --- the chamber light and the ACE units ------------------------------------------ */
 
@@ -578,7 +1428,7 @@
     var v = { id: id, temp: TEMP_DEFAULT, hours: HOURS_DEFAULT, touched: false, doc: null };
     v.root = el("div", "card ace");
     var head = el("div", "head");
-    v.name = el("div", "label");
+    v.name = el("h2", "");
     v.meta = el("div", "meta");
     head.appendChild(v.name);
     head.appendChild(v.meta);
@@ -586,11 +1436,8 @@
     v.slots = el("div", "slots");
     v.root.appendChild(v.slots);
     var ctl = el("div", "acectl");
-    v.dryRow = el("div", "ctlrow");
-    v.dryText = el("span", "grow");
     v.dry = button("small", "Start drying");
-    v.dryRow.appendChild(v.dryText);
-    v.stepRow = el("div", "ctlrow");
+    v.stepRow = el("div", "ctlrow three");
     v.tempStep = stepper(function () { setTemp(v, v.temp - TEMP_STEP); },
                          function () { setTemp(v, v.temp + TEMP_STEP); });
     v.hourStep = stepper(function () { setHours(v, v.hours - 1); },
@@ -603,7 +1450,6 @@
     v.feed = button("switch");
     v.feed.setAttribute("aria-label", "Auto-feed");
     feedRow.appendChild(v.feed);
-    ctl.appendChild(v.dryRow);
     ctl.appendChild(v.stepRow);
     ctl.appendChild(feedRow);
     v.root.appendChild(ctl);
@@ -658,13 +1504,15 @@
     var dot = el("span", "sw");
     var color = slotColor(slot.color);
     if (color) { dot.style.backgroundColor = color; } else { dot.className = "sw none"; }
+    if (color && number(slot.remaining)) {
+      dot.style.setProperty("--left", String(clamp(Math.round(slot.remaining), 0, 100)));
+    }
     row.appendChild(dot);
     row.appendChild(el("span", "n", number(slot.index) ? String(slot.index + 1) : ""));
     var material = typeof slot.material === "string" && slot.material;
-    var name = el("span", material ? "" : "empty", material || "Empty");
-    if (loaded) { name.appendChild(el("span", "tag", "LOADED")); }
-    row.appendChild(name);
+    row.appendChild(el("strong", material ? "" : "empty", material || "Empty"));
     row.appendChild(el("span", "pct", number(slot.remaining) ? Math.round(slot.remaining) + "%" : ""));
+    if (loaded) { row.appendChild(el("span", "tag", "LOADED")); }
     return row;
   }
 
@@ -687,11 +1535,8 @@
     (Array.isArray(doc.slots) ? doc.slots : []).forEach(function (slot) {
       if (slot && typeof slot === "object") { v.slots.appendChild(slotRow(slot, loadedSlot)); }
     });
-    v.dryRow.hidden = !drying;
     v.stepRow.hidden = !drying;
     if (drying) {
-      v.dryText.textContent = active
-        ? "Drying · " + (left ? left + " left" : "running") : "Drying · not running";
       v.dry.textContent = active ? "Stop drying" : "Start drying";
       v.dry.className = active ? "small stop" : "small";
       /* The setpoints apply only to a start. */
@@ -717,6 +1562,8 @@
   }
 
   function showStatus(doc) {
+    if (doc) { setLook(doc.look); }
+    showSpeed(doc && doc.speed);
     var light = doc && doc.light;
     var available = !!(light && light.available === true);
     lightOn = available && typeof light.on === "boolean" ? light.on : null;

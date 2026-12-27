@@ -348,3 +348,24 @@ def test_an_updated_last_job_does_not_make_a_busy_printer_print():
     state = models.parse_info({"state": "busy", "last_project": {"state": "updated"}})
     assert not state.printing
     assert state.status == "busy"
+
+
+@pytest.mark.parametrize("mode", [1, 2, 3])
+def test_the_answer_to_a_settings_change_carries_the_speed(mode):
+    state = models.PrinterState(print_speed_mode=2, nozzle_target=210)
+    models.apply_settings(state, {"taskid": "359026", "settings": {"print_speed_mode": mode}})
+    assert state.print_speed_mode == mode
+    assert state.nozzle_target == 210
+
+
+@pytest.mark.parametrize("data", [{}, {"taskid": "-1"}, {"settings": None}, {"settings": []},
+                                  {"settings": {}}, {"settings": {"print_speed_mode": 0}},
+                                  {"settings": {"print_speed_mode": None}},
+                                  {"settings": {"print_speed_mode": True}},
+                                  {"settings": {"print_speed_mode": "3"}},
+                                  {"settings": {"print_speed_mode": [3]}},
+                                  {"settings": {"print_speed_mode": 7}}])
+def test_an_answer_without_a_known_speed_changes_nothing(data):
+    state = models.PrinterState(print_speed_mode=2)
+    models.apply_settings(state, data)
+    assert state.print_speed_mode == 2

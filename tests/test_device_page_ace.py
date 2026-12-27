@@ -27,6 +27,7 @@ STATUS = "/api/anycubic/status"
 LIGHT = "/api/anycubic/light"
 DRYING = "/api/anycubic/ace/drying"
 FEED = "/api/anycubic/ace/auto_feed"
+SPEED = "/api/anycubic/speed"
 ADMIN_TEXT = "Only an administrator can control the printer."
 
 # (path, a body that would succeed on the test printer)
@@ -35,6 +36,7 @@ POSTS = (
     (DRYING, {"box": 0, "action": "start", "temp": 50, "hours": 6}),
     (DRYING, {"box": 0, "action": "stop"}),
     (FEED, {"box": 0, "on": False}),
+    (SPEED, {"mode": "sport"}),
 )
 
 
@@ -49,6 +51,13 @@ def _box(box_id=0, **extra) -> dict:
                      {"index": 2, "type": "", "color": [], "status": 0}]}
     box.update(extra)
     return box
+
+
+def _print(api, mode=2, state="printing") -> None:
+    """A running job (the speed can only be changed in one)."""
+    api.coord._apply("info", {"state": "busy", "print_speed_mode": mode, "project": {
+        "state": state, "task_id": 359026, "pause": 0, "progress": 40,
+        "filename": "benchy.gcode"}})
 
 
 def _report(api, *boxes) -> None:
@@ -81,7 +90,10 @@ async def test_the_status_document(api):
     _report(api, _box())
     doc = await _status(api)
     assert doc == {
+        "look": "mountain",
         "light": {"available": True, "on": False},
+        "speed": {"mode": None, "available": False,
+                  "percent": {"silent": 50, "standard": 100, "sport": 130}},
         "ace": [{
             "id": 0, "name": "ACE 2", "humidity": 28, "temp": 31,
             "drying": {"active": False, "target": 0, "remaining_minutes": 0,
@@ -412,6 +424,74 @@ async def test_routes_answer_with_a_printer_in_the_path(api):
         assert resp.status == 204, prefix
 
 
+# --- the print speed -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("wire", "mode"), [(1, "silent"), (2, "standard"), (3, "sport"),
+                                            (0, None), (9, None), (None, None), ("2", None),
+                                            (True, None), ([1], None)])
+async def test_the_status_names_the_speed(api, wire, mode):
+    _print(api, mode=wire)
+    speed = (await _status(api))["speed"]
+    assert speed["mode"] == mode and speed["available"] is True
+
+
+async def test_the_speed_percents_are_only_given_where_they_were_measured(hass, api):
+    assert (await _status(api))["speed"]["percent"] == {"silent": 50, "standard": 100,
+                                                        "sport": 130}
+    await _setup(hass, hs=HS_K3, options={"slicer_api": True})
+    assert (await _status(api, prefix="/SER-K3"))["speed"]["percent"] is None
+
+
+async def test_the_speed_sends_what_the_speed_entity_sends(hass, api):
+    entity_id = _entity(hass, "select", "SER-1_speed_mode")
+    for mode in ("silent", "standard", "sport"):
+        _print(api)
+        api.coord._transport.published.clear()
+        await hass.services.async_call("select", "select_option",
+                                       {"entity_id": entity_id, "option": mode}, blocking=True)
+        by_entity = _sent(api)
+        _print(api)
+        api.coord._transport.published.clear()
+        resp = await api.client.post(f"{BASE}{SPEED}", json={"mode": mode}, headers=api.key)
+        assert resp.status == 204, await resp.text()
+        assert _sent(api) == by_entity and len(by_entity) == 1
+        assert by_entity[0][1]["data"]["taskid"] == "359026"
+
+
+async def test_the_speed_changes_only_when_the_printer_says_so(api):
+    """A printer that ignores the change must not read as changed (issue #29)."""
+    _print(api)
+    resp = await api.client.post(f"{BASE}{SPEED}", json={"mode": "sport"}, headers=api.key)
+    assert resp.status == 204
+    assert (await _status(api))["speed"]["mode"] == "standard"
+    # The printer's answer, as captured on an S1 Max.
+    api.coord._apply("print", {"taskid": "359026", "settings": {"print_speed_mode": 3}})
+    assert (await _status(api))["speed"]["mode"] == "sport"
+
+
+async def test_the_speed_is_refused_with_no_print(api):
+    api.coord._apply("info", {"state": "free", "project": None})
+    api.coord.async_send_command = AsyncMock(return_value=True)
+    resp = await api.client.post(f"{BASE}{SPEED}", json={"mode": "sport"}, headers=api.key)
+    assert resp.status == 409
+    assert await resp.text() == ("The printer only accepts speed changes while a print is"
+                                 " running.")
+    api.coord.async_send_command.assert_not_awaited()
+
+
+@pytest.mark.parametrize("body", [{}, {"mode": 3}, {"mode": "SPORT"}, {"mode": "fast"},
+                                  {"mode": None}, {"mode": ["sport"]}, ["sport"], "sport"])
+async def test_the_speed_refuses_a_bad_body(api, body):
+    _print(api)
+    api.coord.async_send_command = AsyncMock(return_value=True)
+    resp = await api.client.post(f"{BASE}{SPEED}", json=body, headers=api.key)
+    assert resp.status == 400
+    assert await resp.text() == ("The speed must be silent, standard or sport."
+                                 if isinstance(body, dict) else "Expected a JSON object.")
+    api.coord.async_send_command.assert_not_awaited()
+
+
 # --- the page --------------------------------------------------------------------------
 
 
@@ -427,7 +507,8 @@ def test_the_page_reaches_the_new_routes_only_through_call():
     page = octo.DEVICE_PAGE
     assert page.count("window.fetch(") == 1
     for route in ("api/anycubic/status", "api/anycubic/light", "api/anycubic/ace/drying",
-                  "api/anycubic/ace/auto_feed"):
+                  "api/anycubic/ace/auto_feed", "api/anycubic/speed",
+                  "api/anycubic/look"):
         assert route in page, route
         for line in page.splitlines():
             if route in line:
@@ -495,6 +576,7 @@ async def test_the_status_carries_the_stored_drying_setpoints(hass, api):
 async def test_a_command_that_was_not_sent_is_502_and_changes_nothing(api, path, body):
     _report(api, _box(drying_status={"status": 0}))
     api.coord._apply("light", {"lights": [{"type": 2, "status": 0, "brightness": 0}]})
+    _print(api)
     api.coord.async_send_command = AsyncMock(return_value=False)
     before = await _status(api)
     setpoints = (api.coord.drying_temp(0), api.coord.drying_hours(0))

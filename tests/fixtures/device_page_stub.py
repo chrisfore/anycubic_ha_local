@@ -14,17 +14,25 @@ Config keys:
           wrapper on the first load, then the reload with this one's), moon_flow (a
           keyless first load, then a reload with a wrapper holding a Moonraker key, as
           when OrcaSlicer's API key field holds one)
-  job     printing or idle
+  job     printing, paused or idle
   camera  the address the camera route gives (default: a camera proxy address)
   ace     the ACE unit the status route reports: ready (default), drying, none, badcolor
           (slot colors the page must not use)
   light   the chamber light: on (default), off, none (a printer without one)
-  post401 the light, drying and auto-feed routes answer 401
+  speed   what the status says of the print speed: standard (default), stuck (the printer
+          never takes a change), slow (it shows it
+          six status answers later), nopercent (a model
+          whose modes were not measured), none (no speed in the status at all)
+  look    the look the status names: mountain (default), dials or basic
+  post401 the light, speed, drying and auto-feed routes answer 401
   post403 they answer 403 with the API's text for a user who is not an administrator
   post_delay_ms  the page gets each POST answer this many milliseconds late. Held in the
           page (a fetch wrapper on the page's timers), not by the server: headless
           Chromium's virtual time stands still while a request is open, so a server-side
           delay would also hold back the clicks meant to land during it.
+  nocanvas  the browser cannot draw (getContext gives nothing)
+  opened  a window the page opens is not opened: its address and options are written into a
+          div#stub-opened
   probe   two seconds after load, the page's address is written into a div#stub-address,
           so the check can see that a #key= fragment was taken out of it
   reload_ms  on the first load only, the page reloads itself this long after load, as
@@ -33,8 +41,10 @@ Config keys:
   FRAGMENT is a second good key, as a token of another administrator would be.
   click   CSS selectors the page clicks, one every 700 ms from click_ms (default 6000)
           after load, as a user would. Each POST body is logged to <request log>.posts
-          as "path json"; the light, drying and auto-feed routes change what status reports.
+          as "path json"; the light, speed, drying and auto-feed routes change what status
+          reports.
 """
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -42,12 +52,13 @@ from pathlib import Path
 from aiohttp import web
 
 PORT, LOG, CFG = int(sys.argv[1]), Path(sys.argv[2]), json.loads(sys.argv[3])
-PAGE = (Path(__file__).resolve().parents[2] / "custom_components/anycubic/device_page.html"
-        ).read_text(encoding="utf-8")
 NONCE = "c3R1Ym5vbmNlLTEyMzQ1Ng"
-CSP = (f"default-src 'none'; script-src 'nonce-{NONCE}'; style-src 'nonce-{NONCE}'; "
-       "connect-src 'self'; img-src 'self'; media-src 'self'; base-uri 'none'; "
-       "form-action 'none'; frame-ancestors 'self'")
+# The page and its policy, made by the integration's own code (it imports no Home Assistant).
+_spec = importlib.util.spec_from_file_location("device_page", Path(__file__).resolve(
+    ).parents[2] / "custom_components/anycubic/device_page.py")
+_module = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_module)
+PAGE, CSP = _module.page(NONCE), _module.policy(NONCE)
 GOOD = "good-key"
 FRAGMENT = "frag-token-0123456789abcdef"
 BASE = "/api/anycubic/octoprint"
@@ -57,7 +68,9 @@ FRAME = (b'<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720">'
          b'<circle cx="640" cy="380" r="140" fill="#596069"/></svg>')
 loads = {"count": 0}
 POSTS = Path(str(LOG) + ".posts")
-STATE = {"light": CFG.get("light", "on"), "ace": CFG.get("ace", "ready"), "auto_feed": True}
+STATE = {"light": CFG.get("light", "on"), "ace": CFG.get("ace", "ready"), "auto_feed": True,
+         "speed": "standard", "speed_next": None,
+         "look": CFG.get("look", "mountain")}
 
 
 def orca(key: str) -> str:
@@ -98,7 +111,6 @@ async def page(request: web.Request) -> web.Response:
         head = tag(RELOAD) if first else tag(orca("moonraker-key"))
     elif inject == "stale_flow":
         head = tag(orca("old-key") + RELOAD) if first else tag(orca(GOOD))
-    html = PAGE.replace("__NONCE__", NONCE).replace("<head>", "<head>" + head, 1)
     if CFG.get("post_delay_ms"):
         tail += tag("(function () { var inner = window.fetch; window.fetch = function (input,"
                     " init) { var answer = inner(input, init); if (!(init && init.method ==="
@@ -113,6 +125,13 @@ async def page(request: web.Request) -> web.Response:
                     " var d = document.createElement('div'); d.id = 'stub-address';"
                     " d.textContent = window.location.href; document.body.appendChild(d);"
                     " }, 2000); });")
+    if CFG.get("nocanvas"):
+        head += tag("HTMLCanvasElement.prototype.getContext = function () { return null; };")
+    if CFG.get("opened"):
+        head += tag("window.open = function (url, name, options) { var d = document.createElement("
+                    "'div'); d.id = 'stub-opened'; d.textContent = [url, name, options].join(' ');"
+                    " document.body.appendChild(d); return null; };")
+    html = PAGE.replace("<head>", "<head>" + head, 1)
     if CFG.get("click"):
         tail += tag("window.addEventListener('load', function () { var list = "
                     + json.dumps(CFG["click"]) + "; var i = 0; window.setTimeout(function next() {"
@@ -137,12 +156,12 @@ def refused(request: web.Request) -> web.Response | None:
 async def job(request: web.Request) -> web.Response:
     if (answer := refused(request)) is not None:
         return answer
-    if CFG.get("job", "printing") == "printing":
+    if CFG.get("job", "printing") != "idle":
         return web.json_response({
             "job": {"file": {"name": "bracket_v3_PLA_0.2mm.gcode",
                              "display": "bracket_v3_PLA_0.2mm.gcode"}},
             "progress": {"completion": 42.0, "printTime": 3120, "printTimeLeft": 4320},
-            "state": "Printing",
+            "state": CFG.get("job", "printing").capitalize(),
             "anycubic": {"name": "Anycubic Kobra S1 Max", "layer": 61, "layers": 145,
                          "elapsed_minutes": 52, "left_minutes": 72}})
     return web.json_response({
@@ -155,7 +174,7 @@ async def job(request: web.Request) -> web.Response:
 async def printer(request: web.Request) -> web.Response:
     if (answer := refused(request)) is not None:
         return answer
-    hot = CFG.get("job", "printing") == "printing"
+    hot = CFG.get("job", "printing") != "idle"
     return web.json_response({"temperature": {
         "tool0": {"actual": 210 if hot else 24, "target": 210 if hot else 0},
         "bed": {"actual": 60 if hot else 23, "target": 60 if hot else 0},
@@ -178,8 +197,20 @@ def _slots(colors) -> list:
 
 def _status() -> dict:
     light = STATE["light"]
-    doc = {"light": {"available": light != "none",
+    doc = {"look": STATE["look"], "light": {"available": light != "none",
                      "on": None if light == "none" else light == "on"}, "ace": []}
+    kind = CFG.get("speed", "standard")
+    if STATE["speed_next"] and kind != "stuck":
+        # Counted in answers, not seconds: the check's browser runs on virtual time.
+        if STATE["speed_next"][1] == 0:
+            STATE["speed"], STATE["speed_next"] = STATE["speed_next"][0], None
+        else:
+            STATE["speed_next"][1] -= 1
+    if kind != "none":
+        doc["speed"] = {"mode": STATE["speed"],
+                        "available": CFG.get("job", "printing") != "idle",
+                        "percent": None if kind == "nopercent" else
+                        {"silent": 50, "standard": 100, "sport": 130}}
     kind = STATE["ace"]
     if kind == "none":
         return doc
@@ -218,6 +249,10 @@ async def button(request: web.Request) -> web.Response:
     route = request.path.rsplit("/api/anycubic/", 1)[1]
     if route == "light":
         STATE["light"] = "on" if body.get("on") else "off"
+    elif route == "look":
+        STATE["look"] = body.get("look")
+    elif route == "speed":
+        STATE["speed_next"] = [body.get("mode"), 6 if CFG.get("speed") == "slow" else 0]
     elif route == "ace/drying":
         STATE["ace"] = "drying" if body.get("action") == "start" else "ready"
     elif route == "ace/auto_feed":
@@ -250,7 +285,7 @@ for base in (BASE, BASE + "/{printer}"):
     app.router.add_get(base + "/api/anycubic/camera", camera)
     app.router.add_get(base + "/api/anycubic/status", status)
     app.router.add_post(base + "/api/job", job_post)
-    for route in ("light", "ace/drying", "ace/auto_feed"):
+    for route in ("light", "look", "speed", "ace/drying", "ace/auto_feed"):
         app.router.add_post(base + "/api/anycubic/" + route, button)
 app.router.add_route("*", "/{tail:.*}", anything)
 web.run_app(app, host="127.0.0.1", port=PORT, print=None)

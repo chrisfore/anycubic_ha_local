@@ -1,0 +1,10 @@
+What the printer page (device_page.html) carries from others:
+
+barlow-condensed-600.woff2, barlow-condensed-800.woff2
+    Barlow Condensed, SemiBold and ExtraBold, cut down to the characters the page uses.
+    Copyright 2017 The Barlow Project Authors. SIL Open Font License 1.1, see OFL.txt.
+
+mount-regan.json
+    Outlines of Mount Regan and Sawtooth Lake, Idaho, made from public elevation data:
+    Mapzen Terrain Tiles on AWS, which for this area are the U.S. Geological Survey's 3D
+    Elevation Program (3DEP) data. Terrain data courtesy of the U.S. Geological Survey.

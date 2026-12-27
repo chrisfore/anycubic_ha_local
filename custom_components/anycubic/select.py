@@ -7,12 +7,11 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .const import SPEED_MODES, SPEED_NEEDS_JOB, speed_mode
 from .coordinator import AnycubicCoordinator
 from .entity import AnycubicEntity
 
-# Wire value <-> option. 1/2/3 confirmed from the live capture.
-_MODES = {1: "silent", 2: "standard", 3: "sport"}
-_VALUES = {v: k for k, v in _MODES.items()}
+_VALUES = {v: k for k, v in SPEED_MODES.items()}
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, add: AddEntitiesCallback) -> None:
@@ -22,20 +21,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, add: AddEnt
 class AnycubicSpeedSelect(AnycubicEntity, SelectEntity):
     _attr_translation_key = "speed_mode"
     _attr_icon = "mdi:speedometer"
-    _attr_options = list(_MODES.values())
+    _attr_options = list(SPEED_MODES.values())
 
     def __init__(self, coordinator: AnycubicCoordinator) -> None:
         super().__init__(coordinator, "speed_mode")
 
     @property
     def current_option(self) -> str | None:
-        return _MODES.get(self.coordinator.data.printer.print_speed_mode)
+        return speed_mode(self.coordinator.data.printer.print_speed_mode)
 
     async def async_select_option(self, option: str) -> None:
         # Same print/update settings command as the setpoints — inert with no task (issue #10).
         if not self.coordinator.job_active:
-            raise HomeAssistantError(
-                "The printer only accepts speed changes while a print is running.")
+            raise HomeAssistantError(SPEED_NEEDS_JOB)
         value = _VALUES[option]
         await self.coordinator.async_send_command("set_speed_mode", value=value)
         self.coordinator.data.printer.print_speed_mode = value
