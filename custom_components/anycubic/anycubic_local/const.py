@@ -331,6 +331,7 @@ QUERY_TYPES = ("info", "tempature", "fan", "light", "multiColorBox")
 
 # project.pause int -> human state
 PAUSE_STATE = {0: "printing", 1: "paused", 2: "pausing", 3: "resuming", 4: "stopping"}
+JOB_UPDATED = "updated"  # project.state after the job took a settings change
 PAUSE_PAUSED = 1  # project.pause int for the paused state
 
 # top-level info.data.state

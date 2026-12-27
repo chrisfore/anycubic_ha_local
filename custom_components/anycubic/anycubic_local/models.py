@@ -7,6 +7,7 @@ import logging
 from dataclasses import dataclass, field
 
 from .const import (
+    JOB_UPDATED,
     LIGHT_TYPE_CHAMBER,
     PAUSE_PAUSED,
     PAUSED_PHASES,
@@ -183,6 +184,10 @@ def parse_info(data: dict) -> PrinterState:
     pause_code = proj.get("pause")
     status = proj_state if raw_state != STATE_FREE and proj_state else (
         "idle" if raw_state == STATE_FREE else raw_state)
+    if status == JOB_UPDATED:
+        # The job took a settings change, and is named so until the next phase report: up to
+        # half a minute on an S1 Max (issue #29). It goes on as it was, printing or paused.
+        status = proj_state = "paused" if pause_code == PAUSE_PAUSED else "printing"
     if status == "stoped":  # the firmware's spelling; the Status sensor shows it spelled right
         status = "stopped"
     return PrinterState(

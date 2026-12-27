@@ -317,3 +317,19 @@ def test_a_free_printer_is_not_paused_by_its_last_job():
     assert not p.paused and not p.printing
     busy = models.parse_info({"state": "busy", "project": {"state": "paused", "pause": 1}})
     assert busy.paused
+
+
+def test_a_job_whose_settings_were_updated_is_still_printing():
+    # An S1 Max reports project.state "updated" after it took a speed change (issue #29).
+    state = models.parse_info({"state": "busy", "project": {"state": "updated", "pause": 0}})
+    assert (state.status, state.printing, state.paused) == ("printing", True, False)
+
+
+def test_a_paused_job_whose_settings_were_updated_is_still_paused():
+    state = models.parse_info({"state": "busy", "project": {"state": "updated", "pause": 1}})
+    assert (state.status, state.printing, state.paused) == ("paused", False, True)
+
+
+def test_a_free_printer_with_an_updated_project_is_idle():
+    state = models.parse_info({"state": "free", "project": {"state": "updated", "pause": 0}})
+    assert (state.status, state.printing, state.paused) == ("idle", False, False)

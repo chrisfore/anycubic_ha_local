@@ -8,7 +8,10 @@ import uuid
 
 from .const import LIGHT_TYPE_CAMERA, LIGHT_TYPE_CHAMBER, query_topic
 
-_TASKID = "-1"
+# What a job with no id of its own is called (jobs reported with task_id -1). A job that has
+# an id has to be named by it: an S1 Max ignored a speed change, and a Kobra X a stop, sent
+# with "-1" while such a job ran (issue #29).
+NO_TASK_ID = "-1"
 
 
 def _box(payload: dict, box_id: int = 0) -> dict:
@@ -18,8 +21,10 @@ def _box(payload: dict, box_id: int = 0) -> dict:
 def build(model_id: str, device_id: str, command: str, *, value=None, on=None,
           brightness=None, target_temp=None, duration=None, box_id: int = 0,
           filename=None, nozzle_temp=None, bed_temp=None, other_nozzle=None, other_bed=None,
-          ts=None, msgid=None):
+          taskid: str = NO_TASK_ID, ts=None, msgid=None):
     """Return (topic, payload_dict) for a control command.
+
+    `taskid` is the running job's id, for the commands that act on a job.
 
     ts/msgid default to a real epoch-ms clock and a fresh uuid; they are parameters only
     so tests can pin them. They used to default to 0 and were documented as "injected by
@@ -27,13 +32,13 @@ def build(model_id: str, device_id: str, command: str, *, value=None, on=None,
     out with timestamp 0 while queries carried a real clock (issue #10).
     """
     if command in ("pause", "resume", "stop"):
-        mtype, action, data = "print", command, {"taskid": _TASKID}
+        mtype, action, data = "print", command, {"taskid": taskid}
     elif command in ("set_nozzle_temp", "set_bed_temp", "set_fan_speed", "set_aux_fan",
                       "set_box_fan", "set_speed_mode"):
         key = {"set_nozzle_temp": "target_nozzle_temp", "set_bed_temp": "target_hotbed_temp",
                "set_fan_speed": "fan_speed_pct", "set_aux_fan": "aux_fan_speed_pct",
                "set_box_fan": "box_fan_level", "set_speed_mode": "print_speed_mode"}[command]
-        mtype, action, data = "print", "update", {"taskid": _TASKID, "settings": {key: value}}
+        mtype, action, data = "print", "update", {"taskid": taskid, "settings": {key: value}}
     elif command == "preheat":
         # The slicer's preheat: works with no job. type 0 nozzle, 1 bed, 2 both.
         # Confirmed on a Kobra S1 by the cloud library; not yet on hardware here.

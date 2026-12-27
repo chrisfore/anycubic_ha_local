@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import math
+import re
 import secrets
 import time
 import uuid
@@ -23,7 +24,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .anycubic_local import mqtt as mqtt_mod
-from .anycubic_local.commands import build as build_command, build_print_start
+from .anycubic_local.commands import NO_TASK_ID, build as build_command, build_print_start
 from .anycubic_local.const import (
     JOB_PHASES,
     LIGHT_TYPE_CAMERA,
@@ -137,6 +138,16 @@ _HEATER_MAX = {d.attr: d.native_max_value for d in PRINTER_NUMBERS
                if d.attr in _HEATER_ATTRS.values()}
 
 
+_REAL_TASK_ID = re.compile(r"[1-9][0-9]{0,17}")
+
+
+def _real_task_id(value) -> str | None:
+    """The job's id as a command names it, or None when the report gives no real one."""
+    if isinstance(value, bool) or not isinstance(value, int | str):
+        return None
+    return str(value) if _REAL_TASK_ID.fullmatch(str(value)) else None
+
+
 def _sane_target(value, maximum: float) -> bool:
     """A real, finite heater target from 0 to `maximum` (a bool or a string is not one)."""
     return (isinstance(value, int | float) and not isinstance(value, bool)
@@ -231,6 +242,8 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
         self._recovery_warned_at: float | None = None
         # Called when the printer answers again after a recovery (see _apply).
         self._session_listeners: list[Callable[[], None]] = []
+        # The running job's id, which every command to it names. None: no job, or none given.
+        self._job_task: str | None = None
         # Filename we have already asked fileDetails about, so one job asks once.
         self._file_details_asked: str | None = None
         # Told of print events (see async_add_event_listener).
@@ -568,8 +581,8 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
 
         Confirmed on a Kobra 3 (issue #10): mid-print the printer answers a settings
         update with `code=200 state=updated msg=done`; idle it discards the message
-        without acking at all. `taskid: "-1"` means "the current job", so with no job
-        there is nothing to update. Paused counts — the task still exists.
+        without acking at all. The command names the running job, so with no job there is
+        nothing to update. Paused counts — the task still exists.
         """
         printer = self.data.printer
         return printer.printing or printer.paused
@@ -643,7 +656,8 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
         if self._transport is None:
             _LOGGER.debug("dropping command %s: no transport", command)
             return False
-        topic, payload = build_command(self.hs.model_id, self.hs.device_id, command, **kwargs)
+        topic, payload = build_command(self.hs.model_id, self.hs.device_id, command,
+                                       taskid=self._job_task or NO_TASK_ID, **kwargs)
         return await self._async_publish(command, topic, payload)
 
     async def async_set_heater_target(self, command: str, value: int) -> None:
@@ -760,6 +774,7 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
                 self._raise_bed_flag("the printer was busy, or a job was reported")
             # After the flag, as a sweep watched to its end is what turns it off.
             self.clearing.async_on_info(data)
+            self._job_task = _real_task_id(self.clearing.task)
         elif msg_type == "tempature":
             # Not a typo — the firmware's wire string. Folded rather than parsed into a
             # fresh state: it carries only temperatures, and is the fastest-moving source
@@ -774,6 +789,9 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
             # temperatures. Command acks share this topic and are ignored by the fold.
             if apply_progress(self.data.printer, data):
                 self._raise_bed_flag("a job's progress was reported")
+                # Names a new job before the next `info` does. "-1" is no news: reports say
+                # it after a resume sent with "-1", while `info` keeps the job's id.
+                self._job_task = _real_task_id(data.get("taskid")) or self._job_task
                 self._request_file_details()
         elif msg_type == "multiColorBox":
             self.raw_multicolorbox = data
