@@ -881,7 +881,7 @@ def _box_document(coordinator: AnycubicCoordinator, box) -> dict:
             "material": slot.material if isinstance(slot.material, str) and slot.material
             else None,
             "color": _color(slot.color_hex),
-            "remaining": _count(slot.remaining),
+            "remaining": slot.left,
             "loaded": slot.loaded is True,
         } for slot in sorted(box.slots.values(), key=lambda slot: _count(slot.index) or 0)],
     }

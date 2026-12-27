@@ -1,5 +1,6 @@
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.anycubic.anycubic_local.handshake import HandshakeResult
@@ -789,3 +790,56 @@ async def test_drying_time_remaining(hass):
         box({"status": 0, "target_temp": 0, "duration": 0, "remain_time": 0})
         await hass.async_block_till_done()
         assert hass.states.get("sensor.ace_2_drying_time_remaining").state == "0"
+
+
+# --- the filament left in a slot (issue #30) -----------------------------------------------
+
+def _slot(**kw):
+    return {"index": 0, "sku": "AHPLPPO-109", "type": "PLA+", "color": [106, 109, 205],
+            "status": 5, "consumables_percent": 52, **kw}
+
+
+@pytest.mark.parametrize(("slot", "state"), [
+    (_slot(), "52"), (_slot(consumables_percent=100), "100"), (_slot(consumables_percent=1), "1"),
+    # Loaded and 0: no Anycubic tag, set by hand, or an ACE that does not send it.
+    (_slot(consumables_percent=0), "unknown"),
+    (_slot(sku="", edit_status=1, consumables_percent=0), "unknown"),
+    # An empty slot, whatever number it still carries.
+    (_slot(type="", status=4, consumables_percent=0), "unknown"),
+    (_slot(status=4), "unknown"),
+    (_slot(consumables_percent=None), "unknown"), (_slot(consumables_percent="52"), "unknown"),
+    (_slot(consumables_percent=True), "unknown"), (_slot(consumables_percent=-1), "unknown"),
+    (_slot(consumables_percent=101), "unknown"), (_slot(consumables_percent=[1]), "unknown"),
+    (_slot(consumables_percent=float("nan")), "unknown"),
+])
+def test_the_filament_left_is_a_percent_or_not_known(slot, state):
+    from custom_components.anycubic.anycubic_local.models import parse_multicolorbox
+    box = parse_multicolorbox({"multi_color_box": [{"id": 0, "slots": [slot]}]})[0]
+    assert box.slots[0].left == (None if state == "unknown" else int(state))
+
+
+async def test_the_filament_left_has_its_own_sensor(hass):
+    from custom_components.anycubic.octoprint import _box_document
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="SER-1", data={"host": "1.2.3.4"})
+    entry.add_to_hass(hass)
+    with patch("custom_components.anycubic.do_handshake", return_value=HS), \
+         patch("custom_components.anycubic.coordinator.mqtt_mod.AnycubicMqtt", FakeTransport):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        coord = entry.runtime_data
+        coord._apply("multiColorBox", {"multi_color_box": [{"id": 0, "loaded_slot": -1, "slots": [
+            _slot(), _slot(index=1, sku="", edit_status=1, consumables_percent=0),
+            _slot(index=2, type="", status=4, consumables_percent=0)]}]})
+        await hass.async_block_till_done()
+    states = [hass.states.get(f"sensor.ace_2_slot_{n}_remaining") for n in (1, 2, 3, 4)]
+    assert [s.state for s in states] == ["52", "unknown", "unknown", "unknown"]
+    assert states[0].attributes["unit_of_measurement"] == "%"
+    assert states[0].attributes["state_class"] == "measurement"
+    assert states[0].attributes["friendly_name"].endswith("Slot 1 remaining")
+    assert "material" not in states[0].attributes
+    # The slot itself reads as it did.
+    assert hass.states.get("sensor.ace_2_slot_1").state == "PLA+"
+    assert hass.states.get("sensor.ace_2_slot_2").attributes["remaining"] == 0
+    # The page and the card show the same, and never a 0 % that only means "not known".
+    slots = _box_document(coord, coord.data.ace[0])["slots"]
+    assert [slot["remaining"] for slot in slots] == [52, None, None]

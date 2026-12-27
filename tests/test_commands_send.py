@@ -211,3 +211,158 @@ async def test_the_id_info_gave_is_kept_for_the_same_file(hass):
     coord._apply("info", _job(359026))
     coord._apply("print", {"taskid": "111", "progress": 29, "filename": "boat.gcode"})
     assert await _sent_task(coord, "pause") == "359026"
+
+
+# --- a stop the printer took and did not act on (Kobra X, issue #29) ----------------------
+# After a pause and a resume another app sent with "-1", the printer goes by "-1": a stop
+# with the job's own id is answered, and the print goes on.
+
+def _stops(coord):
+    import json
+    return [json.loads(body)["data"]["taskid"] for topic, body in coord._transport.published
+            if topic.endswith("/print") and json.loads(body)["action"] == "stop"]
+
+
+async def _stopped(hass, monkeypatch, *, reports="-1", after=0.0, until=60.0):
+    """A running job a stop was just sent for, its reports naming it `reports`."""
+    from custom_components.anycubic import coordinator as coord_mod
+    monkeypatch.setattr(coord_mod, "STOP_CHECK_AFTER", after)
+    monkeypatch.setattr(coord_mod, "STOP_CHECK_UNTIL", until)
+    coord = await _started(hass)
+    coord._apply("info", _job(359026))
+    coord._apply("print", {"taskid": reports, "progress": 29, "filename": "boat.gcode"})
+    await hass.async_block_till_done()
+    coord._transport.published.clear()
+    await coord.async_send_command("stop")
+    assert _stops(coord) == ["359026"]
+    return coord
+
+
+@pytest.mark.parametrize(("state", "pause"), [("printing", 0), ("updated", 0), ("paused", 2)])
+@pytest.mark.parametrize("reports", ["-1", -1])
+async def test_a_stop_that_did_nothing_is_sent_once_more_with_minus_one(
+        hass, monkeypatch, caplog, state, pause, reports):
+    coord = await _stopped(hass, monkeypatch, reports=reports)
+    for _ in range(3):
+        coord._apply("info", _job(359026, state=state, pause=pause))
+        await hass.async_block_till_done()
+    assert _stops(coord) == ["359026", "-1"]
+    told = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(told) == 1 and "boat" not in told[0] and "359026" not in told[0]
+    await coord.async_shutdown()
+
+
+async def test_the_reports_after_the_stop_may_name_the_job_again(hass, monkeypatch):
+    # Reports can echo the id of the last command, which is now the stop's.
+    coord = await _stopped(hass, monkeypatch)
+    coord._apply("print", {"taskid": "359026", "progress": 29, "filename": "boat.gcode"})
+    coord._apply("info", _job(359026))
+    await hass.async_block_till_done()
+    assert _stops(coord) == ["359026", "-1"]
+    await coord.async_shutdown()
+
+
+@pytest.mark.parametrize("info", [
+    _job(359026, state="stopping"), _job(359026, state="stoped"), _job(359026, state="finished"),
+    _job(359026, raw="free"), _job(495545), _job(-1), _job(359026, state=None),
+    {"state": "busy"}, {"state": "busy", "project": None}, {}])
+async def test_a_stop_that_worked_or_another_job_is_left_alone(hass, monkeypatch, info):
+    coord = await _stopped(hass, monkeypatch)
+    coord._apply("info", info)
+    await hass.async_block_till_done()
+    # Nor when the same id is seen printing afterwards: the watch has ended.
+    coord._apply("info", _job(359026))
+    await hass.async_block_till_done()
+    assert _stops(coord) == ["359026"]
+    await coord.async_shutdown()
+
+
+async def test_a_job_always_named_by_its_id_gets_one_stop(hass, monkeypatch):
+    coord = await _stopped(hass, monkeypatch, reports="359026")
+    coord._apply("info", _job(359026))
+    await hass.async_block_till_done()
+    assert _stops(coord) == ["359026"]
+    await coord.async_shutdown()
+
+
+async def test_minus_one_on_the_last_job_says_nothing_about_this_one(hass, monkeypatch):
+    coord = await _started(hass)
+    coord._apply("info", _job(111))
+    coord._apply("print", {"taskid": "-1", "progress": 29, "filename": "boat.gcode"})
+    from custom_components.anycubic import coordinator as coord_mod
+    monkeypatch.setattr(coord_mod, "STOP_CHECK_AFTER", 0.0)
+    coord._apply("info", _job(359026))      # the same file again, as a new job
+    coord._transport.published.clear()
+    await coord.async_send_command("stop")
+    coord._apply("info", _job(359026))
+    await hass.async_block_till_done()
+    assert _stops(coord) == ["359026"]
+    await coord.async_shutdown()
+
+
+@pytest.mark.parametrize(("after", "until"), [(5.0, 60.0), (0.0, -1.0)])
+async def test_a_stop_is_judged_neither_at_once_nor_much_later(hass, monkeypatch, after, until):
+    coord = await _stopped(hass, monkeypatch, after=after, until=until)
+    coord._apply("info", _job(359026))
+    await hass.async_block_till_done()
+    assert _stops(coord) == ["359026"]
+    await coord.async_shutdown()
+
+
+@pytest.mark.parametrize("command", ["pause", "resume"])
+async def test_a_later_command_ends_the_watch(hass, monkeypatch, command):
+    coord = await _stopped(hass, monkeypatch)
+    await coord.async_send_command(command)
+    coord._apply("info", _job(359026))
+    await hass.async_block_till_done()
+    assert _stops(coord) == ["359026"]
+    await coord.async_shutdown()
+
+
+async def test_the_printer_is_asked_how_the_stop_went(hass, monkeypatch):
+    # `info` is only polled, and a stop must not wait half a minute to be found out.
+    from datetime import timedelta
+
+    from homeassistant.util import dt as dt_util
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+    asked = []
+    monkeypatch.setattr(FakeTransport, "query", lambda self, t: asked.append(t))
+    coord = await _stopped(hass, monkeypatch, after=5.0)
+    asked.clear()
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=6))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert asked == ["info"]
+    # And not after the integration was unloaded.
+    await coord.async_send_command("stop")
+    await coord.async_shutdown()
+    asked.clear()
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=20))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert asked == []
+
+
+async def test_a_stop_that_never_went_out_is_not_watched(hass, monkeypatch):
+    from custom_components.anycubic import coordinator as coord_mod
+    monkeypatch.setattr(coord_mod, "STOP_CHECK_AFTER", 0.0)
+    coord = await _started(hass)
+    coord._apply("info", _job(359026))
+    coord._apply("print", {"taskid": "-1", "progress": 29, "filename": "boat.gcode"})
+    await hass.async_block_till_done()
+    sent = []
+    monkeypatch.setattr(coord._transport, "publish", lambda t, p: sent.append(p) or False)
+    assert await coord.async_send_command("stop") is False
+    coord._apply("info", _job(359026))
+    await hass.async_block_till_done()
+    assert len(sent) == 1
+    await coord.async_shutdown()
+
+
+async def test_the_next_job_never_gets_the_stop_of_the_last(hass, monkeypatch):
+    # Started at once after the stop, and paused and resumed by another client as well.
+    coord = await _stopped(hass, monkeypatch)
+    for _ in range(2):
+        coord._apply("info", _job(495545))
+        coord._apply("print", {"taskid": "-1", "progress": 1, "filename": "boat.gcode"})
+        await hass.async_block_till_done()
+    assert _stops(coord) == ["359026"]
+    await coord.async_shutdown()

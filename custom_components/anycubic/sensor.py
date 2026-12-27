@@ -4,9 +4,9 @@ from __future__ import annotations
 import math
 import re
 
-from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfMass
+from homeassistant.const import PERCENTAGE, UnitOfMass
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -36,7 +36,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, add: AddEnt
         dryer = box_has_dryer(box_id)
         return [AnycubicAceBoxSensor(coord, d, box_id)
                 for d in ACE_SENSORS if dryer or not d.dry_box_only] + [
-            AnycubicAceSlotSensor(coord, i, box_id) for i in range(1, ACE_SLOT_COUNT + 1)]
+            kind(coord, i, box_id) for i in range(1, ACE_SLOT_COUNT + 1)
+            for kind in (AnycubicAceSlotSensor, AnycubicAceSlotRemainingSensor)]
 
     async_setup_ace_entities(entry, coord, add, ace_sensors)
     _async_setup_external_spool(entry, coord, add)
@@ -197,10 +198,12 @@ class AnycubicAceBoxSensor(AnycubicAceEntity, SensorEntity):
 class AnycubicAceSlotSensor(AnycubicAceEntity, SensorEntity):
     _attr_translation_key = "ace_slot"
 
+    _key = "slot_{n}"
+
     def __init__(self, coordinator, slot_number: int, box_id: int = 0):
         # Display "Slot 1..4" with entity-ids slot_1..slot_4, but the printer reports slots
         # 0-indexed (0..3) — so look up slot_number - 1.
-        super().__init__(coordinator, f"slot_{slot_number}", box_id)
+        super().__init__(coordinator, self._key.format(n=slot_number), box_id)
         self._box_index = slot_number - 1
         self._attr_translation_placeholders = {"n": str(slot_number)}
 
@@ -216,6 +219,25 @@ class AnycubicAceSlotSensor(AnycubicAceEntity, SensorEntity):
     @property
     def extra_state_attributes(self):
         return slot_attributes(self._slot)
+
+
+class AnycubicAceSlotRemainingSensor(AnycubicAceSlotSensor):
+    """The filament left in a slot, for history and automations (issue #30)."""
+
+    _attr_translation_key = "ace_slot_remaining"
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:printer-3d-nozzle-outline"
+    _key = "slot_{n}_remaining"
+
+    @property
+    def native_value(self):
+        s = self._slot
+        return None if s is None else s.left
+
+    @property
+    def extra_state_attributes(self):
+        return None
 
 
 class AnycubicExternalSpoolSensor(AnycubicEntity, SensorEntity):

@@ -71,6 +71,7 @@
       "ace_drying_remaining": { "name": "Drying time remaining" },
       "ace_loaded_slot": { "name": "Loaded slot" },
       "ace_slot": { "name": "Slot {n}" },
+      "ace_slot_remaining": { "name": "Slot {n} remaining" },
       "external_spool": { "name": "External spool" },
       "bed_clearing": {
         "name": "Bed cool-down",

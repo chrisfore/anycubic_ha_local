@@ -410,7 +410,7 @@ already running is refused.
 | Button | Pause, Resume, Stop, Print again, Bed is clear |
 | Number | Nozzle / Bed target temperature, Part cooling / Auxiliary / Chamber fan |
 | Select | Print speed (silent / standard / sport) |
-| ACE | Humidity, Box temperature, Drying time remaining, Loaded slot, Slot 1–4, External spool; Drying and Auto-feed switches; Drying temperature and time |
+| ACE | Humidity, Box temperature, Drying time remaining, Loaded slot, Slot 1–4, Slot 1–4 remaining, External spool; Drying and Auto-feed switches; Drying temperature and time |
 
 **Nozzle and bed targets** go to the running job during a print. On the Kobra S1 and S1 Max they
 can also be set on an idle printer, sent as the slicer's preheat; other models accept them only
@@ -418,6 +418,11 @@ during a print. **Fans and print speed can be changed only during a print**: the
 them to the running job and ignores them when idle.
 
 The ACE updates every 30 seconds. Everything else updates right away.
+
+**Slot 1–4 remaining** is the percent of filament left, as the ACE reports it. It comes from the
+tag on an Anycubic spool. Without that tag, or when you set the slot by hand, the ACE does not know
+it and the sensor says unknown; some units do not send it at all. Put a new spool in while the
+printer is idle: during a print the ACE can keep showing the old one.
 
 ## Print events and notifications
 

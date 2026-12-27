@@ -31,6 +31,17 @@ class Slot:
     remaining: int | None = None
     loaded: bool = False
 
+    @property
+    def left(self) -> int | None:
+        """The percent of filament left, or None when the unit does not know it.
+
+        The unit reads it from the tag on an Anycubic spool. For a spool without one, and
+        on some units with one (issue #5), it sends 0, as it does for an empty slot.
+        """
+        known = (self.loaded and isinstance(self.remaining, int)
+                 and not isinstance(self.remaining, bool) and 1 <= self.remaining <= 100)
+        return self.remaining if known else None
+
 
 @dataclass
 class AceBox:

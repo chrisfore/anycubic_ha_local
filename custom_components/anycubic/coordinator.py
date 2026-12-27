@@ -21,6 +21,7 @@ from homeassistant.exceptions import (
     ServiceValidationError,
 )
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .anycubic_local import mqtt as mqtt_mod
@@ -199,6 +200,12 @@ _JOB_ENDED = frozenset({"idle", "finished"})
 # after a stop and running 3 s after a start (S1 Max, ACE 2).
 DRYER_ASK_SECONDS = 1.0
 DRYER_WAIT_SECONDS = 15.0
+
+# After a stop, how long the printer has to act on it before it is asked, and how long after it
+# an answer still tells anything about that stop. Both an S1 Max and a Kobra X are "stopping"
+# within a second.
+STOP_CHECK_AFTER = 5.0
+STOP_CHECK_UNTIL = 60.0
 DRYER_LONGEST = 12 * 60          # minutes, as the drying time entity
 DRYER_TEMPS = (35, 65)           # °C, as the drying temperature entity
 DRYER_UNSURE = "The dryer did not say how it runs. Try again."
@@ -272,6 +279,12 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
         self._session_listeners: list[Callable[[], None]] = []
         # The running job's id, which every command to it names. None: no job, or none given.
         self._job_task: str | None = None
+        # Whether a progress report of this job named it "-1", which another client's pause
+        # and resume can leave it with, and the stop being watched: its job and when it went
+        # out (see _check_stop).
+        self._named_minus_one = False
+        self._stop_sent: tuple[str, float] | None = None
+        self._stop_timer: Callable[[], None] | None = None
         # Filename we have already asked fileDetails about, so one job asks once.
         self._file_details_asked: str | None = None
         # Told of print events (see async_add_event_listener).
@@ -428,6 +441,7 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
 
     async def async_shutdown(self) -> None:
         self.clearing.async_shutdown()
+        self._end_stop_watch()
         if self._dryer_tasks:
             # A dryer stopped to add time is started again before the session goes.
             await asyncio.wait(self._dryer_tasks, timeout=2 * DRYER_WAIT_SECONDS)
@@ -687,9 +701,58 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
         if self._transport is None:
             _LOGGER.debug("dropping command %s: no transport", command)
             return False
+        task = self._job_task
         topic, payload = build_command(self.hs.model_id, self.hs.device_id, command,
-                                       taskid=self._job_task or NO_TASK_ID, **kwargs)
-        return await self._async_publish(command, topic, payload)
+                                       taskid=task or NO_TASK_ID, **kwargs)
+        if command in ("pause", "resume", "stop"):
+            self._end_stop_watch()      # the last word counts
+        sent = await self._async_publish(command, topic, payload)
+        if command == "stop" and sent and task is not None:
+            self._watch_stop(task)
+        return sent
+
+    @callback
+    def _watch_stop(self, task: str) -> None:
+        """See to it that a stop for this job is looked at again (see _check_stop)."""
+        self._end_stop_watch()
+        self._stop_sent = (task, time.monotonic())
+
+        async def ask(_now) -> None:
+            self._stop_timer = None
+            if self._transport is not None:
+                await self.hass.async_add_executor_job(self._transport.query, "info")
+
+        self._stop_timer = async_call_later(self.hass, STOP_CHECK_AFTER, ask)
+
+    @callback
+    def _end_stop_watch(self) -> None:
+        self._stop_sent = None
+        if self._stop_timer is not None:
+            self._stop_timer()
+            self._stop_timer = None
+
+    @callback
+    def _check_stop(self) -> None:
+        """Send a stop once more, with "-1", when the printer took it and prints on.
+
+        A Kobra X goes by "-1" for a job that another client paused and resumed with it: a
+        stop with the job's own id is then answered, and nothing happens (issue #29). Only
+        for the job that was to be stopped, still running, and only if its reports named it
+        "-1"; for every other the id is right, and "-1" is ignored.
+        """
+        if self._stop_sent is None:
+            return
+        task, sent_at = self._stop_sent
+        since = time.monotonic() - sent_at
+        if (self._job_task != task or self.data.printer.status not in JOB_PHASES
+                or since > STOP_CHECK_UNTIL):
+            self._end_stop_watch()
+        elif since >= STOP_CHECK_AFTER and self._named_minus_one:
+            self._end_stop_watch()
+            _LOGGER.warning("the printer took a stop and prints on; sending it once more")
+            topic, payload = build_command(self.hs.model_id, self.hs.device_id, "stop",
+                                           taskid=NO_TASK_ID)
+            self.hass.async_create_task(self._async_publish("stop", topic, payload))
 
     async def async_set_heater_target(self, command: str, value: int) -> None:
         """Set the nozzle or bed target, and show it at once. The one place that does both,
@@ -806,7 +869,10 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
             # Before the clearing, which may send a stop while it reads this report.
             project = data.get("project")
             running = self.data.printer.raw_state != STATE_FREE and isinstance(project, dict)
-            self._job_task = _real_task_id(project.get("task_id")) if running else None
+            task = _real_task_id(project.get("task_id")) if running else None
+            if task != self._job_task:
+                self._job_task, self._named_minus_one = task, False
+            self._check_stop()
             # After the flag, as a sweep watched to its end is what turns it off.
             self.clearing.async_on_info(data)
         elif msg_type == "tempature":
@@ -829,6 +895,9 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
                 # id stands: reports say "-1" after a resume sent with "-1", `info` does not.
                 if self._job_task is None or self.data.printer.filename != known:
                     self._job_task = _real_task_id(data.get("taskid"))
+                    self._named_minus_one = False
+                if str(data.get("taskid")) == NO_TASK_ID:
+                    self._named_minus_one = True
                 self._request_file_details()
         elif msg_type == "multiColorBox":
             self.raw_multicolorbox = data
