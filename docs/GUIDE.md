@@ -7,6 +7,7 @@ Everything about installing and using the integration.
 - [Installation](#installation)
 - [Print from Home Assistant](#print-from-home-assistant)
 - [Print from a slicer](#print-from-a-slicer)
+- [Dashboard card](#dashboard-card)
 - [Entities](#entities)
 - [Print events and notifications](#print-events-and-notifications)
 - [Example dashboard](#example-dashboard)
@@ -26,6 +27,7 @@ Everything about installing and using the integration.
   pause, resume, finish, stop and error. Good for phone notifications.
 - **Camera:** the printer's live stream, started only while you watch.
 - **Controls:** pause, resume, stop, print speed, target temperatures, fans, chamber light.
+- **Dashboard card:** all of it in one card, in three looks. See [Dashboard card](#dashboard-card).
 - **ACE / ACE 2:** all four slots (material, color, remaining), humidity, box temperature, and
   drying with its own temperature and time.
 
@@ -346,6 +348,54 @@ Uploads then go through Moonraker, so the checks Home Assistant makes before a p
 - **You sent a file during a print, and it has the same name as the file that is printing.** Give
   it another name.
 - **Slicer uploads are off.** Turn on **Allow slicer uploads** (step 1 above).
+
+## Dashboard card
+
+The integration brings its own card. There is nothing else to install.
+
+1. After installing or updating, restart Home Assistant and reload the page in your browser. In the
+   phone app, close the app and open it again.
+2. Open a dashboard, choose **Edit**, then **Add card**, and pick **Anycubic Printer**.
+3. With more than one printer, choose which one in the card's settings.
+
+It looks best with room: a view of the type **Panel (single card)** gives it the whole page. In a
+column or on a phone it stacks up by itself.
+
+In YAML:
+
+```yaml
+type: custom:anycubic-printer-card
+look: mountain        # optional: mountain, dials or basic
+```
+
+![The card on a phone in its three looks](images/card.webp)
+
+- It shows what the [page in OrcaSlicer](#the-three-looks) shows, and also the filament used and the
+  bed's cool-down.
+- Set the nozzle, the bed and the fans: press − and +, or type a number. Fans can be set only during
+  a print.
+- **Print again** takes the place of **Pause** when no print is running, and **Bed is clear** is
+  beside the fans. Both ask first, and only an administrator sees them.
+- Pick a look at the top. Each phone and computer remembers its own.
+- Click the video to see it large.
+- The buttons follow your Home Assistant user's rights. "Allow slicer uploads" is not needed.
+
+### Drying in automations
+
+Two actions work with an ACE's **Drying** switch:
+
+```yaml
+actions:
+  - action: anycubic.start_drying
+    target:
+      entity_id: switch.ace_2_drying
+    data:
+      temperature: 45     # 35 to 65, in steps of 5
+      minutes: 240        # up to 720
+```
+
+`anycubic.add_drying_time` takes only `minutes`, and adds them to a run. Starting a dryer that is
+already running is refused.
 
 ## Entities
 

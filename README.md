@@ -36,6 +36,14 @@ there. We will try not to take it personally.
 
 ![The Basic look: a plain light page with a progress bar, the live camera, print speed, temperatures, buttons and filament](docs/images/look-basic.webp)
 
+## And one for your dashboard
+
+The same cockpit is now a Home Assistant card. Your wall tablet will feel underdressed. Edit a
+dashboard, press **Add card**, pick **Anycubic Printer**. Nothing else to install. On your phone,
+on your tablet, on the couch: all three looks, plus nozzle, bed and fan settings.
+
+![The card on a phone in its three looks: Mountain, Dials and Basic](docs/images/card.webp)
+
 ## Your printer. Your data. Your house.
 
 Cloud "controls" send your printer's business through somebody else's servers, so you can press
@@ -61,6 +69,7 @@ Home Assistant, and we plan to keep it that way.
 | --- | --- |
 | **LIVE CAMERA** | Watch from anywhere in Home Assistant. Click it in the slicer to go big. |
 | **REAL CONTROL** | Pause, resume, stop, speed, temperatures, fans, light. |
+| **DASHBOARD CARD** | The whole printer in one card. It comes with the integration. |
 | **EVERY SPOOL** | ACE colors, materials, amount left and humidity. Add dryer time while it runs. |
 | **PHONE ALERTS** | Know that it stopped, and why: "Filament is stuck". |
 | **PRINT FROM YOUR PHONE** | Pick a file, press go. *Kobra S1 and S1 Max.* |
@@ -81,6 +90,7 @@ Done. Everything else shows up on its own. That was the hard part.
 
 **[Read the full guide on GitHub](docs/GUIDE.md)**: every setting, every entity, and what to do when something is off.
 
+- [Add the dashboard card](docs/GUIDE.md#dashboard-card)
 - [Set up the page in OrcaSlicer](docs/GUIDE.md#print-from-a-slicer)
 - [Print from Home Assistant](docs/GUIDE.md#print-from-home-assistant)
 - [Supported printers](docs/GUIDE.md#supported-printers)
@@ -99,6 +109,6 @@ Copyright (c) 2026 Chris Fore and contributors.
 From v1.2.20 on, this integration is licensed under the GNU Affero General Public License v3.0 or
 later. See [LICENSE](LICENSE).
 
-The page in OrcaSlicer's **Device** tab uses the Barlow Condensed font (Copyright 2017 The Barlow
+The page in OrcaSlicer's **Device** tab and the dashboard card use the Barlow Condensed font (Copyright 2017 The Barlow
 Project Authors, [SIL Open Font License](custom_components/anycubic/page_assets/OFL.txt)). Its
 mountain is Mount Regan in Idaho; terrain data courtesy of the U.S. Geological Survey.
