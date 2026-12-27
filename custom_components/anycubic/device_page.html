@@ -1451,7 +1451,7 @@
     if (found) {
       total = Number(found[1]) * 60 + Number(found[2]);
     } else if ((found = /^(\d{1,3}(?:\.\d{1,2})?) ?(h|m|min)?$/.exec(t))) {
-      var hours = found[2] === "h" || (!found[2] && Number(found[1]) <= HOURS_MAX);
+      var hours = found[2] === "h" || (!found[2] && (Number(found[1]) <= HOURS_MAX || t.indexOf(".") > 0));
       total = Math.round(Number(found[1]) * (hours ? 60 : 1));
     }
     return total !== null && total >= 1 && total <= HOURS_MAX * 60 ? total : null;
@@ -1527,7 +1527,7 @@
       if (total !== null) { v.time.value = clock(total); }
     });
     v.time.addEventListener("keydown", function (event) {
-      if (event.key !== "Enter" || inFlight || v.adding) { return; }
+      if (event.key !== "Enter" || event.repeat || inFlight || v.adding) { return; }
       if (dryingNow(v)) { addTyped(v); } else { startDrying(v); }
     });
     v.feed.addEventListener("click", function () {
@@ -1558,8 +1558,13 @@
     if (v.adding || inFlight || stopped) { return; }
     v.adding = true;
     if (v.doc) { showAce(v, v.doc); }
-    slowpost("api/anycubic/ace/drying", { box: v.id, action: "add", minutes: total }).then(function () {
+    slowpost("api/anycubic/ace/drying", { box: v.id, action: "add", minutes: total }).then(function (taken) {
       v.adding = false;
+      /* The last status can be from the moment the dryer was off. */
+      if (taken && v.doc && v.doc.drying) {
+        v.doc.drying.active = true;
+        v.doc.drying.remaining_minutes = null;
+      }
       if (!stopped && v.doc) { showAce(v, v.doc); }
     });
   }
@@ -1637,6 +1642,8 @@
         v.running = active;
         v.touched = false;
         v.time.value = clock(active ? ADD_DEFAULT : HOURS_DEFAULT * 60);
+        /* So a second Enter does not add time to the run the first one started. */
+        v.time.blur();
       }
       /* Untouched, the temperature and the time follow the stored setpoints, so a Start nobody
          adjusted sends what the drying entities show. */

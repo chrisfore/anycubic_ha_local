@@ -210,6 +210,11 @@ case_run dry-typed-add 14000 '{"inject": "early", "ace": "drying", "click": ["#a
     'posted=/ace/drying {"action": "add", "box": 0, "minutes": 45}'
 case_run dry-typed-wrong 9000 '{"inject": "early", "ace": "drying", "click": ["#aces .typed input=>13:00",
     "#aces .three button:nth-child(6)"]}' noposts 'msg=Type a time from 0:01 to 12:00, such as 1:30.'
+# Enter starts the dryer; still held down, it adds nothing.
+case_run dry-enter-held 13000 '{"inject": "early", "click": ["#aces .typed input=>1:35",
+    "#aces .typed input=>!enter", "#aces .typed input=>!held", "#aces .typed input=>!held",
+    "#aces .typed input=>!held", "#aces .typed input=>!held"]}' posts=1 'text=Stop drying' \
+    'posted=/ace/drying {"action": "start", "box": 0, "minutes": 95, "temp": 60}'
 # Adding time takes the printer some seconds: sent once, and Stop works meanwhile.
 case_run dry-add-slow 9500 '{"inject": "early", "ace": "drying", "post_delay_ms": 6000,
     "click": ["#aces .three button:nth-child(1)", "#aces .three button:nth-child(2)", "#stop",

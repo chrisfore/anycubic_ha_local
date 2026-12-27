@@ -38,7 +38,9 @@ api/anycubic/ace/drying` takes `minutes`, and the action `add`. Measured on an S
 running dryer turns it off, and the answer to a stop says "off" about a second before the dryer is. So adding is: stop, wait
 for a full report that says off, start for the time left plus the time added, wait for a full report that says it runs. It is
 carried to the end if the page goes away, nothing else is sent to that dryer meanwhile, and if the dryer stays off the
-page says so. For the same reason a start is refused (and the drying switch does nothing) while the dryer runs.
+page says so. For the same reason a start is refused (and the drying switch does nothing) while the dryer runs. Every dryer command, from
+the page or from Home Assistant, waits until a full report confirms the one before it; a stop waits its turn rather than
+being refused.
 
 **Kept as it is.** Everything about the key (`#key=`, OrcaSlicer's wrapper, stop on 401), the camera address guard, one
 request at a time, refusals, and every control on the page today.

@@ -41,9 +41,10 @@ Config keys:
   A Home Assistant token may also come in the address's fragment (#key=, set by the check):
   FRAGMENT is a second good key, as a token of another administrator would be.
   click   CSS selectors the page clicks, one every 700 ms from click_ms (default 6000)
-          after load, as a user would ("<selector>=><text>" types the text). Each POST body is logged to <request log>.posts
-          as "path json"; the light, speed, drying and auto-feed routes change what status
-          reports.
+          after load, as a user would ("<selector>=><text>" types the text, "=>!enter" presses
+          Enter, "=>!held" repeats it). Each POST body is logged to <request
+          log>.posts as "path json"; the light, speed, drying and auto-feed routes change what
+          status reports.
 """
 import importlib.util
 import json
@@ -137,7 +138,9 @@ async def page(request: web.Request) -> web.Response:
         tail += tag("window.addEventListener('load', function () { var list = "
                     + json.dumps(CFG["click"]) + "; var i = 0; window.setTimeout(function next() {"
                     " var part = list[i].split('=>'), node = document.querySelector(part[0]);"
-                    " if (node && part.length > 1) { node.value = part[1];"
+                    " if (node && /^!(enter|held)$/.test(part[1])) { node.dispatchEvent(new KeyboardEvent("
+                    "'keydown', { key: 'Enter', repeat: part[1] === '!held', bubbles: true })); }"
+                    " else if (node && part.length > 1) { node.value = part[1];"
                     " ['input', 'change'].forEach(function (name) {"
                     " node.dispatchEvent(new Event(name, { bubbles: true })); }); }"
                     " else if (node) { node.click(); }"

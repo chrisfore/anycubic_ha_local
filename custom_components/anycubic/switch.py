@@ -6,11 +6,10 @@ from typing import Any
 from homeassistant.components.switch import SwitchDeviceClass, SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import box_has_dryer
-from .coordinator import DRYER_BUSY, AnycubicCoordinator
+from .coordinator import AnycubicCoordinator, DryerError
 from .entity import AnycubicAceEntity, async_setup_ace_entities
 
 
@@ -37,21 +36,21 @@ class AnycubicAceDryingSwitch(AnycubicAceEntity, SwitchEntity):
         return bool(self._box and self._box.drying_active)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        if self.is_on or self.coordinator.dryer_busy(self._box_id):
-            # On already, or about to be: a start sent to a dryer that runs turns it off.
+        """Nothing is sent to a dryer that runs already: a start would turn it off."""
+        if self.is_on:
             return
-        await self.coordinator.async_send_command(
-            "drying_start",
-            target_temp=self.coordinator.drying_temp(self._box_id),
-            duration=self.coordinator.drying_hours(self._box_id) * 60,
-            box_id=self._box_id,
-        )
+        try:
+            await self.coordinator.async_start_dryer(
+                self._box_id, self.coordinator.drying_temp(self._box_id),
+                self.coordinator.drying_hours(self._box_id) * 60)
+        except DryerError:
+            if self.is_on:      # it turned out to run
+                return
+            raise
         self._set_optimistic(True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        if self.coordinator.dryer_busy(self._box_id):
-            raise HomeAssistantError(DRYER_BUSY)
-        await self.coordinator.async_send_command("drying_stop", box_id=self._box_id)
+        await self.coordinator.async_stop_dryer(self._box_id)
         self._set_optimistic(False)
 
     def _set_optimistic(self, on: bool) -> None:
