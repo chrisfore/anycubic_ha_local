@@ -698,3 +698,17 @@ async def test_an_archive_job_is_known_by_its_name_as_the_printer_reports_it(has
     _paused(coord, name=".3mf_temp/part-ha-pushoff.gcode")
     await hass.async_block_till_done()
     assert coord.clearing.state == "ready" and Transport.last.actions() == []
+
+
+# ------------------------------------------------- which job the stop names
+
+
+async def test_a_stop_sent_on_the_first_report_of_a_new_job_names_that_job(hass):
+    # The stop goes out while the report is still being read, and is never sent again for the
+    # same pause, so with the last job's id the paused print would stay.
+    coord = await _setup(hass)
+    _info(coord, task="111222333", name="boat.gcode", bed_target=60)
+    _paused(coord, task="444555666")                             # a marked name, not ours
+    await hass.async_block_till_done()
+    assert [body["data"]["taskid"] for body in Transport.last.published
+            if body.get("action") == "stop"] == ["444555666"]

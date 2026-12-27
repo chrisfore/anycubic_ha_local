@@ -10,6 +10,7 @@ from .const import (
     JOB_UPDATED,
     LIGHT_TYPE_CHAMBER,
     PAUSE_PAUSED,
+    PAUSE_STATE,
     PAUSED_PHASES,
     REASON_TEXT,
     STATE_FREE,
@@ -186,8 +187,10 @@ def parse_info(data: dict) -> PrinterState:
         "idle" if raw_state == STATE_FREE else raw_state)
     if status == JOB_UPDATED:
         # The job took a settings change, and is named so until the next phase report: up to
-        # half a minute on an S1 Max (issue #29). It goes on as it was, printing or paused.
-        status = proj_state = "paused" if pause_code == PAUSE_PAUSED else "printing"
+        # half a minute on an S1 Max (issue #29). It goes on as it was, which `pause` tells.
+        # Left over from the last job, it says nothing about now.
+        proj_state = PAUSE_STATE.get(pause_code, "printing") if data.get("project") else None
+        status = proj_state or raw_state
     if status == "stoped":  # the firmware's spelling; the Status sensor shows it spelled right
         status = "stopped"
     return PrinterState(

@@ -196,3 +196,18 @@ async def test_a_job_stays_a_job_after_the_printer_took_a_change(hass):
     coord._apply("info", _job(359026, state="updated"))
     assert coord.job_active
     assert not coord.idle
+
+
+async def test_a_new_job_without_an_id_does_not_get_the_last_one(hass):
+    coord = await _started(hass)
+    coord._apply("info", _job(359026))
+    coord._apply("print", {"taskid": "-1", "progress": 0, "filename": "benchy.gcode"})
+    assert await _sent_task(coord, "stop") == "-1"
+
+
+async def test_the_id_info_gave_is_kept_for_the_same_file(hass):
+    # Reports echo the id of the last command (a resume sent with "-1" makes them say "-1").
+    coord = await _started(hass)
+    coord._apply("info", _job(359026))
+    coord._apply("print", {"taskid": "111", "progress": 29, "filename": "boat.gcode"})
+    assert await _sent_task(coord, "pause") == "359026"

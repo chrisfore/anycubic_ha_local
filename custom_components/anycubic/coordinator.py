@@ -772,9 +772,12 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
             self._track_status()
             if self._bed_may_hold_something(data):
                 self._raise_bed_flag("the printer was busy, or a job was reported")
+            # Before the clearing, which may send a stop while it reads this report.
+            project = data.get("project")
+            running = self.data.printer.raw_state != STATE_FREE and isinstance(project, dict)
+            self._job_task = _real_task_id(project.get("task_id")) if running else None
             # After the flag, as a sweep watched to its end is what turns it off.
             self.clearing.async_on_info(data)
-            self._job_task = _real_task_id(self.clearing.task)
         elif msg_type == "tempature":
             # Not a typo — the firmware's wire string. Folded rather than parsed into a
             # fresh state: it carries only temperatures, and is the fastest-moving source
@@ -787,11 +790,13 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
             # Pushed on every change during a job (and never polled), so it beats `info`
             # to progress/layer/remaining-time by the same margin `tempature` beats it to
             # temperatures. Command acks share this topic and are ignored by the fold.
+            known = self.data.printer.filename
             if apply_progress(self.data.printer, data):
                 self._raise_bed_flag("a job's progress was reported")
-                # Names a new job before the next `info` does. "-1" is no news: reports say
-                # it after a resume sent with "-1", while `info` keeps the job's id.
-                self._job_task = _real_task_id(data.get("taskid")) or self._job_task
+                # Names a new job before the next `info` does. For the job `info` named, its
+                # id stands: reports say "-1" after a resume sent with "-1", `info` does not.
+                if self._job_task is None or self.data.printer.filename != known:
+                    self._job_task = _real_task_id(data.get("taskid"))
                 self._request_file_details()
         elif msg_type == "multiColorBox":
             self.raw_multicolorbox = data

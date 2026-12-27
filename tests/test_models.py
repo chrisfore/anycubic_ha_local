@@ -1,4 +1,6 @@
 # tests/test_models.py
+import pytest
+
 from custom_components.anycubic.anycubic_local import models
 
 
@@ -333,3 +335,16 @@ def test_a_paused_job_whose_settings_were_updated_is_still_paused():
 def test_a_free_printer_with_an_updated_project_is_idle():
     state = models.parse_info({"state": "free", "project": {"state": "updated", "pause": 0}})
     assert (state.status, state.printing, state.paused) == ("idle", False, False)
+
+
+@pytest.mark.parametrize(("pause", "status"), [(2, "pausing"), (3, "resuming"), (4, "stopping")])
+def test_an_updated_job_on_its_way_to_another_state_keeps_that_state(pause, status):
+    state = models.parse_info({"state": "busy", "project": {"state": "updated", "pause": pause}})
+    assert (state.status, state.printing, state.paused) == (status, False, False)
+
+
+def test_an_updated_last_job_does_not_make_a_busy_printer_print():
+    # Busy with no job of its own: drying, or loading filament.
+    state = models.parse_info({"state": "busy", "last_project": {"state": "updated"}})
+    assert not state.printing
+    assert state.status == "busy"
