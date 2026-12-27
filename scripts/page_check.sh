@@ -220,6 +220,10 @@ case_run dry-add-slow 9500 '{"inject": "early", "ace": "drying", "post_delay_ms"
     "click": ["#aces .three button:nth-child(1)", "#aces .three button:nth-child(2)", "#stop",
     "#stop-yes"]}' posts=2 'text=adding time' 'posted="command": "cancel"' 'text=>Stop drying</button>' \
     'posted=/ace/drying {"action": "add", "box": 0, "minutes": 30}'
+# A start or a stop of the dryer can wait for it too: sent once, and Stop works meanwhile.
+case_run dry-start-slow 9500 '{"inject": "early", "post_delay_ms": 6000,
+    "click": ["#aces button.small", "#aces button.small", "#stop", "#stop-yes"]}' posts=2 \
+    'posted="command": "cancel"' 'posted=/ace/drying {"action": "start", "box": 0, "minutes": 360, "temp": 60}'
 # A refused button: its reason stays on screen (clicked at 6 s, read at 9 s).
 case_run button-403 9000 '{"inject": "early", "post403": true, "click": ["#light"]}' \
     'msg=Only an administrator can control the printer.' posts=1 r401=0

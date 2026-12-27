@@ -213,6 +213,10 @@ class DryerError(HomeAssistantError):
         self.status = status
 
 
+class DryerRunsError(DryerError):
+    """A start for a dryer that runs already: sent, it would turn it off."""
+
+
 class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
     def __init__(self, hass: HomeAssistant, hs: HandshakeResult,
                  host: str | None = None, transport_factory=None) -> None:
@@ -836,7 +840,11 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
                 # state asked for a second or more before the dryer is in it.
                 if "loaded_slot" in entry and isinstance(entry.get("drying_status"), dict):
                     running = entry["drying_status"].get("status") == 1
-                    if self._dryer_expected.get(entry["id"], (None,))[0] is running:
+                    # Long after the command, how the box reports itself is how it is.
+                    asked = self._dryer_expected.get(entry["id"])
+                    if asked is not None and (
+                            asked[0] is running
+                            or time.monotonic() - asked[1] >= DRYER_WAIT_SECONDS):
                         del self._dryer_expected[entry["id"]]
             # Attached units answer getInfo with a full box list; with nothing attached the
             # list comes back empty. Tracked separately from data.ace because merge_boxes
@@ -990,7 +998,7 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
             sure = await self._async_dryer_settled(box_id)
             box = self._ace_box(box_id)
             if box is not None and box.drying_active is True:
-                raise DryerError("The dryer is already running. Add time to it instead.")
+                raise DryerRunsError("The dryer is already running. Add time to it instead.")
             if not sure:
                 raise DryerError(DRYER_UNSURE)
             sent = await self._async_send_dryer(box_id, temp, minutes)
@@ -1036,7 +1044,7 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
             # From here on it ends running for longer, or with a line in the log and the reason.
             if not await self._async_send_dryer(box_id):
                 raise DryerError(COMMAND_NOT_SENT, 502)
-            if not await self._async_dryer_settled(box_id):
+            if not await self._async_dryer_settled(box_id) or self._drying(box_id) is not False:
                 _LOGGER.warning("adding time: the ACE dryer was told to stop and did not "
                                 "confirm it; it may be off")
                 raise DryerError("The dryer was told to stop to add the time, and did not "
@@ -1046,13 +1054,22 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
                 if started := await self._async_send_dryer(box_id, temp, left + minutes):
                     break
                 await asyncio.sleep(DRYER_ASK_SECONDS)
-            if not started or not await self._async_dryer_settled(box_id):
+            if started and not await self._async_dryer_settled(box_id):
+                _LOGGER.warning("adding time: the ACE dryer was started again and did not "
+                                "confirm it; it may be off")
+                raise DryerError("The dryer was started again for the longer time, and did "
+                                 "not answer. It may be off: check it.", 502)
+            if not started or self._drying(box_id) is not True:
                 _LOGGER.warning("adding time: the ACE dryer was stopped and did not start again")
                 raise DryerError("The dryer stopped and did not start again. "
                                  "Press Start drying.", 502)
 
     def _ace_box(self, box_id: int):
         return next((box for box in self.data.ace if box.id == box_id), None)
+
+    def _drying(self, box_id: int) -> bool | None:
+        box = self._ace_box(box_id)
+        return None if box is None else box.drying_active
 
     def _dryer_lock(self, box_id: int) -> asyncio.Lock:
         return self._dryer_locks.setdefault(box_id, asyncio.Lock())
@@ -1074,14 +1091,13 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
         return sent
 
     async def _async_dryer_settled(self, box_id: int) -> bool:
-        """Wait until the box reports what its last command asked for (see _apply). False when it
-        has not in time: the last command may or may not have worked. True with none open."""
+        """Wait until it is known how the box took its last command (see _apply): True, also with
+        no command open. False when it said nothing in time: that command stays open, so that no
+        start goes to a dryer that may be running."""
         # Asked a few times at least: the polls between two commands can be far apart.
         until = time.monotonic() + 5 * DRYER_ASK_SECONDS
-        while (expected := self._dryer_expected.get(box_id)) is not None:
-            if time.monotonic() >= max(until, expected[1] + DRYER_WAIT_SECONDS):
-                # Given up on. From here on, how the box reports itself is how it is.
-                del self._dryer_expected[box_id]
+        while (asked := self._dryer_expected.get(box_id)) is not None:
+            if time.monotonic() >= max(until, asked[1] + DRYER_WAIT_SECONDS + 2 * DRYER_ASK_SECONDS):
                 return False
             try:
                 if self._transport is not None:

@@ -1286,7 +1286,7 @@
     actionAt = Date.now();
   }
 
-  /* Every button but one (slowpost) goes through here: one request at a time, all buttons disabled meanwhile.
+  /* Every button but the dryer's (slowpost) goes through here: one request at a time, all buttons disabled meanwhile.
      The promise it gives tells whether the request was taken. */
   function post(rel, body) {
     if (inFlight || stopped) { return; }
@@ -1463,7 +1463,7 @@
   }
 
   function aceCard(id) {
-    var v = { id: id, temp: TEMP_DEFAULT, touched: false, doc: null, running: null, adding: false };
+    var v = { id: id, temp: TEMP_DEFAULT, touched: false, doc: null, running: null, adding: false, sending: false };
     v.root = el("div", "card ace");
     var head = el("div", "head");
     v.name = el("h2", "");
@@ -1514,7 +1514,7 @@
     v.root.appendChild(ctl);
     v.dry.addEventListener("click", function () {
       if (dryingNow(v)) {
-        post("api/anycubic/ace/drying", { box: v.id, action: "stop" });
+        dryer(v, { box: v.id, action: "stop" });
       } else {
         startDrying(v);
       }
@@ -1527,7 +1527,7 @@
       if (total !== null) { v.time.value = clock(total); }
     });
     v.time.addEventListener("keydown", function (event) {
-      if (event.key !== "Enter" || event.repeat || inFlight || v.adding) { return; }
+      if (event.key !== "Enter" || event.repeat) { return; }
       if (dryingNow(v)) { addTyped(v); } else { startDrying(v); }
     });
     v.feed.addEventListener("click", function () {
@@ -1545,7 +1545,24 @@
   function startDrying(v) {
     var total = typedMinutes(v.time.value);
     if (total === null) { answered(TIME_WRONG); return; }
-    post("api/anycubic/ace/drying", { box: v.id, action: "start", temp: v.temp, minutes: total });
+    dryer(v, { box: v.id, action: "start", temp: v.temp, minutes: total });
+  }
+
+  /* Every request to a dryer: one at a time for each, as it waits for the one before it. */
+  function dryer(v, body) {
+    if (v.sending || inFlight || stopped) { return; }
+    v.adding = body.action === "add";
+    v.sending = true;
+    if (v.doc) { showAce(v, v.doc); }
+    slowpost("api/anycubic/ace/drying", body).then(function (taken) {
+      v.adding = v.sending = false;
+      /* The last status can be from before, or from the moment the dryer was off. */
+      if (taken && v.doc && v.doc.drying) {
+        v.doc.drying.active = body.action !== "stop";
+        v.doc.drying.remaining_minutes = null;
+      }
+      if (!stopped && v.doc) { showAce(v, v.doc); }
+    });
   }
 
   function addTyped(v) {
@@ -1555,18 +1572,7 @@
   }
 
   function addTime(v, total) {
-    if (v.adding || inFlight || stopped) { return; }
-    v.adding = true;
-    if (v.doc) { showAce(v, v.doc); }
-    slowpost("api/anycubic/ace/drying", { box: v.id, action: "add", minutes: total }).then(function (taken) {
-      v.adding = false;
-      /* The last status can be from the moment the dryer was off. */
-      if (taken && v.doc && v.doc.drying) {
-        v.doc.drying.active = true;
-        v.doc.drying.remaining_minutes = null;
-      }
-      if (!stopped && v.doc) { showAce(v, v.doc); }
-    });
+    dryer(v, { box: v.id, action: "add", minutes: total });
   }
 
   function setTemp(v, value) {
@@ -1581,8 +1587,8 @@
   }
 
   function aceButtons(v) {
-    v.dry.disabled = v.add.disabled = inFlight || v.adding;
-    v.presets.forEach(function (preset) { preset.disabled = inFlight || v.adding; });
+    v.dry.disabled = v.add.disabled = inFlight || v.sending;
+    v.presets.forEach(function (preset) { preset.disabled = inFlight || v.sending; });
     v.feed.disabled = inFlight;
     v.tempStep.minus.disabled = inFlight || v.temp <= TEMP_MIN;
     v.tempStep.plus.disabled = inFlight || v.temp >= TEMP_MAX;

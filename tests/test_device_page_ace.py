@@ -6,6 +6,7 @@ import re
 from unittest.mock import AsyncMock
 
 import pytest
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from test_octoprint import BASE, OFF_TEXT, _key, _slicer_api, api  # noqa: F401  (api: fixture)
 from test_print_actions import (  # noqa: F401  (env and quick_start are fixtures)
@@ -390,8 +391,12 @@ class _Dryer:
     def tell(self):
         if self.silent:
             return
-        on = (self.on and not self._starting) or self._stopping > 0
-        self._stopping, self._starting = max(0, self._stopping - 1), max(0, self._starting - 1)
+        # In the order it happens: a start sent just before a stop shows first.
+        on = not self._starting and (self.on or self._stopping > 0)
+        if self._starting:
+            self._starting -= 1
+        elif self._stopping:
+            self._stopping -= 1
         _report(self.api, _box(drying_status={
             "status": int(on), "target_temp": self.temp if on else 0,
             "remain_time": self.left if on else 0}))
@@ -415,7 +420,7 @@ class _Dryer:
         if name in self.deaf:
             return True
         if name == "drying_stop" or self.on or self._stopping:
-            self.on, self._stopping, self._starting = False, self.lag if self.on else 0, 0
+            self.on, self._stopping = False, self.lag if self.on else 0
         else:
             self.on, self.temp, self.left, self._starting = True, target_temp, duration, self.late
         return True
@@ -425,6 +430,14 @@ class _Dryer:
 def quick_dryer(monkeypatch):
     monkeypatch.setattr(coordinator_module, "DRYER_ASK_SECONDS", 0.01)
     monkeypatch.setattr(coordinator_module, "DRYER_WAIT_SECONDS", 0.3)
+
+
+async def _until(done):
+    for _ in range(200):
+        if done():
+            return
+        await asyncio.sleep(0.005)
+    raise AssertionError("it did not happen in a second")
 
 
 async def _add(api, minutes=60, **more):
@@ -588,7 +601,7 @@ async def test_a_slicer_that_hangs_up_does_not_leave_the_dryer_off(api, quick_dr
     """The page closed between the stop and the start: the start still goes out."""
     dryer = _Dryer(api, lag=5)
     task = api.coord.hass.async_create_task(api.coord.async_add_drying_time(0, 60))
-    await asyncio.sleep(0.02)
+    await _until(lambda: dryer.sent)
     assert dryer.sent == [("drying_stop", None, None)]
     task.cancel()
     await asyncio.sleep(0.3)
@@ -598,11 +611,85 @@ async def test_a_slicer_that_hangs_up_does_not_leave_the_dryer_off(api, quick_dr
 async def test_unloading_waits_for_a_dryer_that_is_off_to_add_time(api, quick_dryer):
     dryer = _Dryer(api, lag=5)
     adding = asyncio.ensure_future(_add(api))
-    await asyncio.sleep(0.02)
+    await _until(lambda: dryer.sent)
     assert dryer.sent == [("drying_stop", None, None)]
     await api.coord.async_shutdown()
     assert dryer.on and dryer.left == 84
     assert (await adding)[0] == 204
+
+
+async def test_the_switch_turned_on_while_its_stop_waits_ends_on(hass, api, quick_dryer):
+    """On, off and on again: the last word counts, though the switch still shows on."""
+    dryer = _Dryer(api, on=False, late=5)
+    switch = {"entity_id": _entity(hass, "switch", "SER-1_ace0_drying")}
+    await hass.services.async_call("switch", "turn_on", switch, blocking=True)
+    off = asyncio.ensure_future(hass.services.async_call("switch", "turn_off", switch, blocking=True))
+    await asyncio.sleep(0.01)
+    await hass.services.async_call("switch", "turn_on", switch, blocking=True)
+    await off
+    assert dryer.on and [name for name, *_ in dryer.sent] == [
+        "drying_start", "drying_stop", "drying_start"]
+
+
+async def test_the_switch_turned_on_after_a_late_report_still_starts(hass, api, quick_dryer):
+    """A poll answered just after a stop still says on, and the switch shows that."""
+    dryer = _Dryer(api, lag=3)
+    switch = {"entity_id": _entity(hass, "switch", "SER-1_ace0_drying")}
+    await hass.services.async_call("switch", "turn_off", switch, blocking=True)
+    dryer.tell()
+    assert hass.states.get(switch["entity_id"]) and api.coord.data.ace[0].drying_active is True
+    await hass.services.async_call("switch", "turn_on", switch, blocking=True)
+    assert dryer.on and [name for name, *_ in dryer.sent] == ["drying_stop", "drying_start"]
+
+
+@pytest.mark.parametrize("service", ["turn_on", "turn_off"])
+async def test_the_switch_says_so_when_the_command_is_not_sent(hass, api, quick_dryer, service):
+    dryer = _Dryer(api, on=service == "turn_off", unsent={"drying_start": 1, "drying_stop": 1})
+    switch = {"entity_id": _entity(hass, "switch", "SER-1_ace0_drying")}
+    with pytest.raises(HomeAssistantError, match="did not receive the command"):
+        await hass.services.async_call("switch", service, switch, blocking=True)
+    assert api.coord.data.ace[0].drying_active is dryer.on is (service == "turn_off")
+
+
+async def test_no_start_is_sent_blind_however_often_it_is_asked(api, quick_dryer):
+    """A stop that got lost, and a box that says nothing: it may still run, so a start could
+    turn it off. Once it reports again, how it reports itself is how it is."""
+    dryer = _Dryer(api, deaf=("drying_stop",))
+    dryer.silent = True
+    assert (await _dry(api, "stop"))[0] == 204
+    for _ in range(3):
+        assert await _dry(api, "start", temp=50, hours=2) == (
+            409, "The dryer did not say how it runs. Try again.")
+    dryer.silent = False
+    assert await _dry(api, "start", temp=50, hours=2) == (
+        409, "The dryer is already running. Add time to it instead.")
+    assert [name for name, *_ in dryer.sent] == ["drying_stop"] and dryer.on
+
+
+async def test_adding_time_does_not_say_off_when_the_box_goes_silent(api, quick_dryer, caplog):
+    """The start was sent and may have worked: Start drying could then turn the dryer off."""
+    dryer = _Dryer(api)
+    command = dryer.command
+
+    async def then_silent(name, **more):
+        sent = await command(name, **more)
+        dryer.silent = name == "drying_start"
+        return sent
+
+    api.coord.async_send_command = then_silent
+    assert await _add(api) == (502, "The dryer was started again for the longer time, and did "
+                                    "not answer. It may be off: check it.")
+    assert "may be off" in caplog.text
+    assert (await _dry(api, "start", temp=50, hours=2))[0] == 409
+    assert dryer.on and len(dryer.sent) == 2
+
+
+async def test_a_start_the_dryer_ignored_can_be_sent_again(api, quick_dryer):
+    dryer = _Dryer(api, on=False, deaf=("drying_start",))
+    assert (await _dry(api, "start", temp=50, hours=2))[0] == 204
+    dryer.deaf = ()
+    assert await _dry(api, "start", temp=50, hours=3) == (204, "")
+    assert dryer.on and dryer.left == 180
 
 
 async def test_auto_feed_sends_what_the_auto_feed_switch_sends(hass, api):
