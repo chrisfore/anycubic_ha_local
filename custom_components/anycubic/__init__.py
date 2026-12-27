@@ -13,6 +13,7 @@ from .actions import async_setup_actions
 from .anycubic_local.const import redacted_error
 from .anycubic_local.exceptions import CloudModeError, HandshakeError
 from .anycubic_local.handshake import do_handshake
+from .card import async_setup_card
 from .config_flow import OPTIONS_FLOW_RELOADS
 from .const import DOMAIN, PLATFORMS, ace_suffix
 from .coordinator import AnycubicCoordinator
@@ -27,9 +28,11 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Register the actions and the OctoPrint-compatible API, once for all printers."""
+    """Register the actions, the OctoPrint-compatible API and the dashboard card, once for all
+    printers."""
     async_setup_actions(hass)
     async_setup_octoprint(hass)
+    async_setup_card(hass)
     return True
 
 

@@ -987,6 +987,13 @@ class AnycubicCoordinator(DataUpdateCoordinator[AnycubicData]):
     def set_drying_hours(self, box_id: int, value: int) -> None:
         self._drying_hours[box_id] = value
 
+    def keep_drying_setpoints(self, box_id: int, temp: int, minutes: int) -> None:
+        """After a start: what the drying entities show and the switch uses the next time.
+        The time only when it is one they can show, in whole hours."""
+        self.set_drying_temp(box_id, temp)
+        if minutes % 60 == 0:
+            self.set_drying_hours(box_id, minutes // 60)
+
     # --- the dryer. A start sent to a dryer that runs turns it off, and for a second or more
     # after a command the box still reports the state before it. So the commands of a box go one
     # at a time, and each waits until the box has reported what the one before it asked for.

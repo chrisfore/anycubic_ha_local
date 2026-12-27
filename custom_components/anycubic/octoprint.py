@@ -785,6 +785,26 @@ class UploadView(_OctoView):
             status_code=201, headers={"Location": resource})
 
 
+def camera_document(hass: HomeAssistant, coordinator: AnycubicCoordinator
+                    ) -> tuple[str | None, dict]:
+    """The printer's camera entity, and its address through Home Assistant's camera proxy.
+    Whoever asks must be checked against the entity before the address is given out."""
+    entry = coordinator.config_entry
+    registry = er.async_get(hass)
+    entity_id = registry.async_get_entity_id("camera", DOMAIN, f"{coordinator.hs.serial}_camera")
+    registered = registry.async_get(entity_id) if entity_id else None
+    state = hass.states.get(entity_id) if entity_id else None
+    token = state.attributes.get("access_token") if state is not None else None
+    if (registered is None or registered.config_entry_id != entry.entry_id
+            or registered.disabled or not isinstance(token, str) or not token):
+        return entity_id, {"url": None}
+    source = ("Rinkhals camera"
+              if entry.options.get(CONF_CAMERA_SOURCE) == CAMERA_SOURCE_RINKHALS
+              else "Printer camera")
+    url = f"/api/camera_proxy_stream/{quote(entity_id)}?token={quote(token, safe='')}"
+    return entity_id, {"url": url, "source": source}
+
+
 class CameraView(_OctoView):
     """GET /api/anycubic/camera: the printer's camera through Home Assistant's camera proxy.
 
@@ -798,25 +818,11 @@ class CameraView(_OctoView):
         hass = request.app[KEY_HASS]
         user = _authorize(hass, request, printer)
         coordinator = _printer(hass, printer)
-        entry = coordinator.config_entry
-        registry = er.async_get(hass)
-        entity_id = registry.async_get_entity_id(
-            "camera", DOMAIN, f"{coordinator.hs.serial}_camera")
-        registered = registry.async_get(entity_id) if entity_id else None
-        state = hass.states.get(entity_id) if entity_id else None
-        token = state.attributes.get("access_token") if state is not None else None
-        headers = {"Cache-Control": "no-store"}
+        entity_id, document = camera_document(hass, coordinator)
         if entity_id and not user.permissions.check_entity(entity_id, POLICY_READ):
             # Home Assistant itself would not show this user the camera.
             return _text(403, "This user may not view the camera.")
-        if (registered is None or registered.config_entry_id != entry.entry_id
-                or registered.disabled or not isinstance(token, str) or not token):
-            return self.json({"url": None}, headers=headers)
-        source = ("Rinkhals camera"
-                  if entry.options.get(CONF_CAMERA_SOURCE) == CAMERA_SOURCE_RINKHALS
-                  else "Printer camera")
-        url = f"/api/camera_proxy_stream/{quote(entity_id)}?token={quote(token, safe='')}"
-        return self.json({"url": url, "source": source}, headers=headers)
+        return self.json(document, headers={"Cache-Control": "no-store"})
 
 
 # --- the page's ACE card and chamber light ------------------------------------------------
@@ -1054,10 +1060,7 @@ class DryingView(_ButtonView):
         if not sent:
             return _text(502, _NOT_SENT)
         if action == "start":
-            # Kept as the setpoints the drying entities show and the switch uses.
-            coordinator.set_drying_temp(box.id, temp)
-            if minutes % 60 == 0:
-                coordinator.set_drying_hours(box.id, minutes // 60)
+            coordinator.keep_drying_setpoints(box.id, temp, minutes)
         coordinator.async_notify_write()
         return web.Response(status=204)
 

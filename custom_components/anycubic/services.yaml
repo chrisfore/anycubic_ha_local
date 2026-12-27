@@ -49,3 +49,44 @@ clear_bed:
       default: false
       selector:
         boolean:
+
+start_drying:
+  target:
+    entity:
+      integration: anycubic
+      domain: switch
+  fields:
+    temperature:
+      required: true
+      default: 45
+      selector:
+        number:
+          min: 35
+          max: 65
+          step: 5
+          unit_of_measurement: "°C"
+    minutes:
+      required: true
+      default: 240
+      selector:
+        number:
+          min: 1
+          max: 720
+          mode: box
+          unit_of_measurement: min
+
+add_drying_time:
+  target:
+    entity:
+      integration: anycubic
+      domain: switch
+  fields:
+    minutes:
+      required: true
+      default: 60
+      selector:
+        number:
+          min: 1
+          max: 720
+          mode: box
+          unit_of_measurement: min

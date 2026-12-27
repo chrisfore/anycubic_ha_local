@@ -152,6 +152,21 @@
     }
   },
   "services": {
+    "start_drying": {
+      "name": "Start drying",
+      "description": "Starts an ACE's dryer. Refused while it is running: add time to that run instead.",
+      "fields": {
+        "temperature": { "name": "Temperature", "description": "35 to 65 °C, in steps of 5." },
+        "minutes": { "name": "Minutes", "description": "How long to dry, up to 12 hours (720 minutes)." }
+      }
+    },
+    "add_drying_time": {
+      "name": "Add drying time",
+      "description": "Lets a running dryer run longer, at its temperature. It goes off for a moment while the time is changed.",
+      "fields": {
+        "minutes": { "name": "Minutes", "description": "How much longer to dry. A run is 12 hours at most." }
+      }
+    },
     "print_file": {
       "name": "Print a file",
       "description": "Sends a sliced file to a printer and starts it.",

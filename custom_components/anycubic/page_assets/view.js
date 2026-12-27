@@ -785,7 +785,7 @@
     f.input.addEventListener("focus", function () { f.input.select(); });
     f.input.addEventListener("input", function () { f.typing = true; });
     f.input.addEventListener("change", function () {
-      var found = /^\s*(\d{1,3})\s*(?:%|°|° ?c|c)?\s*$/i.exec(f.input.value);
+      var found = /^\s*(\d{1,3})\s*(?:%|° ?[cf]?|[cf])?\s*$/i.exec(f.input.value);
       var value = found ? Number(found[1]) : null;
       f.typing = false;
       if (value === null || value < f.entry.min || value > f.entry.max) {

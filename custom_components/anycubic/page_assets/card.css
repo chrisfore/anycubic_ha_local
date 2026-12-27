@@ -1,0 +1,21 @@
+
+
+  /* --- in a dashboard card (card.py adds this after view.css) ------------------------------
+     As tall as what is in it, not as the window, and in the dashboard's own round corners. */
+  :host { display: block; }
+  anycubic-view { display: block; position: relative; min-height: 0; overflow: hidden;
+          border-radius: var(--ha-card-border-radius, 12px); --under: 330px; }
+  anycubic-view.big { overflow: hidden; }
+  anycubic-view.dials { background: linear-gradient(#fff, #f2f5fa 40%, #d4dae8); }
+  anycubic-view .wrap:not(.narrow) > .stage { position: relative; height: auto; align-self: stretch; min-height: 560px; }
+  anycubic-view .side, anycubic-view.dials .wrap { min-height: 0; }
+  anycubic-view.basic .wrap > .stage { position: static; height: auto; min-height: 0; }
+  anycubic-view .viewer { margin: 0; max-width: none; max-height: none; }
+  anycubic-view.big .side > .frame { max-width: none; border: 0; }
+  /* Basic is the dashboard's own colors, light or dark as it is. */
+  anycubic-view.basic { --ink: var(--primary-text-color, #1d2329); --dim: var(--secondary-text-color, #5c6670);
+          --hot: var(--error-color, #c22525); --ring: var(--primary-color, #1a5fb4); --on: var(--primary-color, #1a5fb4);
+          --off: var(--disabled-color, #aeb6bf); --page: var(--ha-card-background, var(--card-background-color, #fff));
+          --card: var(--card-background-color, #fff); --line: var(--divider-color, #d5dae0);
+          --track: var(--secondary-background-color, #e3e6ea); --pick: var(--card-background-color, #fff);
+          color-scheme: inherit; }

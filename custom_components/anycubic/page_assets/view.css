@@ -76,12 +76,12 @@
   .flat #scene { display: none; }
 
   /* --- the video: nothing on top of it; a click opens it large --- */
-  .frame { display: grid; place-items: center; width: 100%; height: auto; aspect-ratio: 16 / 9; padding: 0; overflow: hidden;
+  .frame { position: relative; display: grid; place-items: center; width: 100%; height: auto; aspect-ratio: 16 / 9; padding: 0; overflow: hidden;
            border-radius: 0; box-shadow: none; background: #0b1220; color: var(--mist); cursor: zoom-in;
            font: 14px Inter, system-ui, sans-serif; text-transform: none; letter-spacing: 0; }
   .frame:disabled { opacity: 1; cursor: default; }
   .frame:active { transform: none; }
-  .frame img { grid-area: 1 / 1; width: 100%; height: 100%; object-fit: contain; display: block; }
+  .frame img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
   .viewer { position: fixed; z-index: 30; left: 0; top: 0; width: 100%; height: 100%; background: var(--night);
             display: flex; align-items: flex-end; justify-content: center; gap: 12px; padding: 11px; border: 0; }
   .viewer button { width: 230px; }
@@ -184,7 +184,7 @@
 
   /* --- what only the dashboard card shows: targets, fans, the bed --- */
   .more { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
-  .more .f > span { display: block; margin-bottom: 5px; color: var(--dim); font: 600 16px/1.1 var(--head); text-transform: uppercase;
+  .more .f > span:first-child { display: block; margin-bottom: 5px; color: var(--dim); font: 600 16px/1.1 var(--head); text-transform: uppercase;
                     letter-spacing: .03em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .more .f > button { width: 100%; padding: 0 4px; }
   .more .step input { flex: 1; width: 100%; height: 100%; padding: 0; border: 0; background: none; color: inherit; text-align: center;
@@ -193,12 +193,12 @@
   .more .step.wait input { color: var(--hot); }
   .full .more { grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .cool { color: var(--dim); font-size: 13px; }
-  body.dials .more { grid-area: 8 / 1 / 9 / 3; margin-top: 18px; }
-  body.dials .cool { grid-area: 9 / 1 / 10 / 3; margin-top: 8px; }
+  body.dials .side > .more { grid-area: 8 / 1 / 9 / 3; margin-top: 18px; }
+  body.dials .side > .cool { grid-area: 9 / 1 / 10 / 3; margin-top: 8px; }
   body.dials .step.wait input { color: #ff5a4f; }
-  body.basic .more { grid-area: 7 / 1 / 8 / 3; margin-top: 16px; }
-  body.basic .cool { grid-area: 8 / 1 / 9 / 3; margin-top: 8px; }
-  body.basic .more .f > span { font-size: 13px; font-weight: 400; text-transform: none; letter-spacing: 0; }
+  body.basic .side > .more { grid-area: 7 / 1 / 8 / 3; margin-top: 16px; }
+  body.basic .side > .cool { grid-area: 8 / 1 / 9 / 3; margin-top: 8px; }
+  body.basic .more .f > span:first-child { font-size: 13px; font-weight: 400; text-transform: none; letter-spacing: 0; }
   body.basic .more .step input { font-size: 15px; font-weight: 600; }
   footer { margin-top: auto !important; color: var(--dim); font-size: 12px; text-align: center; }
 
@@ -317,6 +317,7 @@
   /* slim: 379 px or less (view.js measures, as a card is narrower than its window). */
   :where(.slim) button { font-size: 16px; } :where(.slim) #speeds strong { font-size: 18px; } :where(.slim) .step button { width: 28px; }
   body.basic :where(.slim) button { font-size: 12px; padding: 0 6px; } body.basic :where(.slim) #speeds strong { font-size: 14px; }
+  body.basic :where(.slim) .typed small { display: none; } .wrap.slim .times { gap: 6px 14px; }
   /* narrow: 860 px or less (view.js measures, as a card is narrower than its window). */
   .wrap:where(.narrow) { display: block; }
   :where(.narrow) .stage { position: relative; height: 610px; min-height: 0; }
@@ -334,13 +335,13 @@
   body.dials :where(.narrow) .speed { margin-top: 10px; }
   body.dials :where(.narrow) .frame { grid-area: 3 / 1; width: calc(100% - 16px); margin-top: 16px; }
   body.dials :where(.narrow) #aces { grid-area: 8 / 1; margin-top: 22px; }
-  body.dials :where(.narrow) .more { grid-area: 9 / 1; }
-  body.dials :where(.narrow) .cool { grid-area: 10 / 1; }
+  body.dials :where(.narrow) .side > .more { grid-area: 9 / 1; }
+  body.dials :where(.narrow) .side > .cool { grid-area: 10 / 1; }
   body.dials :where(.narrow) footer { grid-area: 11 / 1; }
   body.dials :where(.narrow) .slots, body.basic :where(.narrow) .slots { grid-template-columns: 1fr 1fr; }
   body.basic .wrap:where(.narrow) { padding: 14px 16px; }
   body.basic :where(.narrow) .side { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
-  body.basic :where(.narrow) .side > *, body.basic :where(.narrow) .side > .frame, body.basic :where(.narrow) #aces, body.basic :where(.narrow) .more, body.basic :where(.narrow) .cool, body.basic :where(.narrow) .side > footer { grid-area: auto; }
+  body.basic :where(.narrow) .side > *, body.basic :where(.narrow) .side > .frame, body.basic :where(.narrow) #aces, body.basic :where(.narrow) .side > .more, body.basic :where(.narrow) .side > .cool, body.basic :where(.narrow) .side > footer { grid-area: auto; }
   body.basic :where(.narrow) .speed { margin-top: 16px; }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { transition: none !important; animation: none !important; }

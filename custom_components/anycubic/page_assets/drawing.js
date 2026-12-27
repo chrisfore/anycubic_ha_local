@@ -171,7 +171,7 @@
     g.drawImage(sky, 0, 0, W, H);
     /* The number stands behind the summit. */
     var words = job ? (S.at === null ? "" : S.at + "%") : S.kind === "idle" ? "IDLE" : "";
-    var size = Math.min(H * (small ? 0.42 : 0.62), W * (words.length > 3 && job ? 0.4 : 0.52));
+    var size = Math.min(H * (small ? 0.38 : 0.62), W * (words.length > 3 && job ? 0.4 : 0.52));
     g.textAlign = "center";
     g.textBaseline = "alphabetic";
     g.font = "800 " + size + "px " + FONT;
