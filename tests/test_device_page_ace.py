@@ -891,7 +891,7 @@ def test_the_page_reaches_the_new_routes_only_through_call():
 
 def test_the_page_text_for_the_ace_and_the_light():
     page = octo.DEVICE_PAGE
-    for text in ("Start drying", "Stop drying", "Auto-feed",
+    for text in ("Start drying", "Stop drying", "Auto Feed", "What Auto Feed does",
                  "LOADED", "Empty", "not drying", "humidity", "aria-pressed"):
         assert text in page, text
     assert "n't" not in page.replace("Orca", "")
@@ -914,12 +914,12 @@ def test_the_light_is_a_switch_like_auto_feed():
     assert tag.group(1) == '<span>Light</span><span class="switch"></span>'
     for text in ("Light on", "Light off", ">On<", ">Off<", '"On"', '"Off"'):
         assert text not in page, text
-    # The state is set on aria-pressed from the status, as Auto-feed's is.
+    # The state is set on aria-pressed from the status, as Auto Feed's is.
     begin = page.index("  function showStatus(doc) {")
     body = page[begin:page.index("\n  }\n", begin)]
     assert 'lamp.setAttribute("aria-pressed", lightOn ? "true" : "false");' in body
     assert "lamp.textContent" not in body and "lamp.className" not in body
-    # It reuses the Auto-feed switch's look: no new colors, the old yellow is gone.
+    # It reuses the Auto Feed switch's look: no new colors, the old yellow is gone.
     assert '.lightctl[aria-pressed="true"] .switch' in page
     assert "button.light.on" not in page and "#fff3c4" not in page
     # A click still asks for the opposite state through post().

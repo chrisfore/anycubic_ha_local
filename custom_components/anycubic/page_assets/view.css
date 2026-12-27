@@ -130,8 +130,15 @@
   .t i > u { display: block; height: 100%; width: 0; background: #fff; }
 
   .buttons { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; }
-  .buttons.askbox { grid-auto-flow: row; grid-template-columns: 1fr 1fr; background: var(--navy); color: #fff; padding: 12px;
-             border-radius: 12px; }
+  /* A question or an explanation: over the page, at the button that was pressed (view.js places it). */
+  .side > .buttons.askbox { position: absolute; z-index: 20; left: 0; top: 0; margin: 0; width: min(340px, calc(100% - 16px));
+             grid-auto-flow: row; grid-template-columns: 1fr 1fr; background: var(--navy); color: #fff; padding: 14px;
+             border-radius: 12px; box-shadow: 0 0 0 2px #fff, 0 12px 34px rgba(0, 0, 0, .6); }
+  .askbox p { grid-column: 1 / -1; font-size: 15px; line-height: 1.4; }
+  .askbox p + button { grid-column: 1 / -1; }
+  button.help { flex: none; position: relative; width: 24px; height: 24px; padding: 0; border-radius: 50%; font-size: 16px; font-weight: 800;
+             line-height: 1; color: var(--ink); background: none; box-shadow: inset 0 0 0 1.5px var(--dim); }
+  button.help::after { content: ""; position: absolute; left: -8px; right: -8px; top: -10px; bottom: -10px; }
   .ask { grid-column: 1 / -1; font-size: 19px; font-weight: 800; }
   button.lightctl { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
   button.switch, .lightctl .switch { flex: none; position: relative; width: 40px; height: 24px; padding: 0;
@@ -169,7 +176,6 @@
   .tag { display: block; font-size: 14px; font-weight: 800; letter-spacing: .04em; color: var(--hot); }
   .acectl { display: grid; gap: 6px; }
   .ctlrow { display: flex; align-items: center; gap: 12px; }
-  body.basic .ctlrow .grow { flex: 1; }
   .ctlrow.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 4px; }
   .step { display: flex; align-items: center; justify-content: space-between; height: var(--tall); border-radius: 12px; background: var(--navy); color: #fff;
           box-shadow: inset 0 2px 5px var(--night), 0 0 0 1px rgba(169, 183, 214, .28); }
@@ -216,7 +222,6 @@
         margin-top: 24px; border-radius: 14px; box-shadow: 0 0 0 6px var(--navy), 0 0 0 8px #fff, 0 16px 30px rgba(0, 0, 0, .3); }
   body.dials .speed { grid-area: 4 / 1; }
   body.dials #controls { grid-area: 5 / 1; margin-top: 8px; }
-  body.dials #confirm { grid-area: 6 / 1; margin-top: 12px; }
   body.dials .times { grid-area: 7 / 1; margin: 18px 0 0; padding: 0; align-self: start; gap: 6px 30px; }
   body.dials dd { font-size: 26px; }
   body.dials #aces { grid-area: 4 / 2 / 8 / 3; }
@@ -238,6 +243,16 @@
   body.dials .slot strong { display: inline; }
   body.dials .slot .pct { display: inline; margin-left: 6px; }
   body.dials .tag { display: inline; margin-left: 6px; }
+
+  /* Dials in the dark: the same dials at night. The class is there when the computer, or the
+     dashboard, is dark. */
+  body.dials.dark { --ink: #fff; --dim: var(--mist); --hot: #ff5a4f; --ring: #fff; --off: var(--slate); --on: #fff; --knob: var(--navy);
+        background: linear-gradient(var(--surface), var(--navy) 40%, var(--night)) fixed; color-scheme: dark; }
+  body.dials.dark .pill:not(.offline) { color: var(--hot); }
+  body.dials.dark .slot .n { color: var(--mist); }
+  body.dials.dark .sw { box-shadow: inset 0 0 0 4px var(--night), 0 0 0 1.5px rgba(169, 183, 214, .55); }
+  body.dials.dark .sw.none { box-shadow: none; }
+  body.dials.dark .slot.loaded .sw { box-shadow: inset 0 0 0 4px var(--night), 0 0 0 2px var(--night), 0 0 0 4px var(--red); }
 
   /* --- Basic --- */
   #bar { display: none; }
@@ -273,7 +288,7 @@
   body.basic .side > .frame { grid-area: 1 / 1 / 6 / 2; align-self: start; padding: 0; border-radius: 8px; box-shadow: none;
         background: #0b1220; color: #a3acb5; }
   body.basic .temps { margin-top: 8px; }
-  body.basic #controls, body.basic #confirm { margin-top: 14px; }
+  body.basic #controls { margin-top: 14px; }
   body.basic #aces { grid-area: 6 / 1 / 7 / 3; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
   body.basic .side > footer { grid-area: 9 / 1 / 10 / 3; padding-top: 14px; }
   body.basic button { font-size: 14px; padding: 0 9px; border-radius: 8px; color: var(--ink); background: var(--card); box-shadow: inset 0 0 0 1px var(--line); }
@@ -290,7 +305,10 @@
   body.basic .t span { font-size: 13px; font-weight: 400; }
   body.basic .t b { font-size: 20px; font-weight: 600; line-height: 1.3; }
   body.basic .t i { display: none; }
-  body.basic .askbox { background: var(--card); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); border-radius: 8px; }
+  body.basic .side > .askbox { background: var(--card); color: var(--ink); border-radius: 8px;
+        box-shadow: 0 0 0 2px var(--on), 0 10px 28px rgba(0, 0, 0, .35); }
+  body.basic .askbox p { font-size: 14px; }
+  body.basic button.help { padding: 0; border-radius: 50%; font-size: 14px; font-weight: 600; background: none; box-shadow: inset 0 0 0 1.5px var(--dim); }
   body.basic .ask { font-size: 15px; font-weight: 600; }
   body.basic .step { background: var(--card); color: var(--ink); border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line); }
   body.basic .step button { background: none; box-shadow: none; }

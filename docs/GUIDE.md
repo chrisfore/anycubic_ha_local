@@ -49,7 +49,7 @@ The integration finds out which model you have and adds only the entities that m
 - The **camera light** exists on the **Kobra 4** and **Kobra X**, once the printer reports its
   camera.
 - The **Kobra X** built-in 4-color changer shows up as a device named **Multi-color unit**
-  (slots and auto-feed; it has no dryer).
+  (slots and Auto Feed; it has no dryer).
 - With **two ACE units**, each gets its own device (for example "ACE Pro #2").
 
 ### My printer is not listed
@@ -285,7 +285,7 @@ this: `http://<home-assistant>:8123/api/anycubic/octoprint/<name-or-serial>`.
   separate window. The page has [three looks](#the-three-looks).
   With an ACE attached, the tab shows each slot's filament, color and amount left, the box's
   humidity and temperature, and lets you start or stop drying (35–65 °C, up to 12 hours) and turn
-  auto-feed on or off. Only an administrator's key can use these buttons.
+  Auto Feed on or off. Only an administrator's key can use these buttons.
 - Set the drying time with a preset button, or type any time: `1:30`, `2 h` or `90 min`. While the
   dryer runs, the same buttons **add** time to it. To do that the integration stops the dryer and
   starts it again for longer, which takes a few seconds: the printer cannot change a running dryer.
@@ -410,12 +410,15 @@ already running is refused.
 | Button | Pause, Resume, Stop, Print again, Bed is clear |
 | Number | Nozzle / Bed target temperature, Part cooling / Auxiliary / Chamber fan |
 | Select | Print speed (silent / standard / sport) |
-| ACE | Humidity, Box temperature, Drying time remaining, Loaded slot, Slot 1–4, Slot 1–4 remaining, External spool; Drying and Auto-feed switches; Drying temperature and time |
+| ACE | Humidity, Box temperature, Drying time remaining, Loaded slot, Slot 1–4, Slot 1–4 remaining, External spool; Drying and Auto Feed switches; Drying temperature and time |
 
 **Nozzle and bed targets** go to the running job during a print. On the Kobra S1 and S1 Max they
 can also be set on an idle printer, sent as the slicer's preheat; other models accept them only
 during a print. **Fans and print speed can be changed only during a print**: the printer applies
 them to the running job and ignores them when idle.
+
+**Auto Feed** lets a print go on when a spool runs out: the ACE changes to another spool of the same
+material and color. Turn it on before the print starts.
 
 The ACE updates every 30 seconds. Everything else updates right away.
 

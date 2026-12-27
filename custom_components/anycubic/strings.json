@@ -99,7 +99,7 @@
     },
     "switch": {
       "ace_drying": { "name": "Drying" },
-      "ace_auto_feed": { "name": "Auto-feed" }
+      "ace_auto_feed": { "name": "Auto Feed" }
     },
     "button": {
       "pause": { "name": "Pause" },

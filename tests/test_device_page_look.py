@@ -75,8 +75,10 @@ def test_the_drawing_is_apart_from_the_controls():
 def test_the_page_text_for_the_speed():
     page = dp.DEVICE_PAGE
     for text in ("Print speed", "Silent", "Standard", "Sport", "Waiting for the printer",
-                 "Available during a print", "The printer has not confirmed the new speed."):
+                 "The printer has not confirmed the new speed."):
         assert text in page, text
+    # Grey says it already, and so does Idle.
+    assert "Available during a print" not in page and "No print running" not in page
 
 
 def test_the_page_carries_no_family_mark():
@@ -110,6 +112,13 @@ async def test_each_look_can_be_chosen(api, look):
     assert resp.status == 204 and await _look(api) == look
     assert PrintState.from_dict(api.coord.print_state.as_dict()).look == look
     assert f'id="look-{look}"' in dp.DEVICE_PAGE
+
+
+def test_dials_is_dark_when_the_computer_is():
+    page = dp.DEVICE_PAGE
+    assert "body.dials.dark {" in page
+    assert 'window.matchMedia("(prefers-color-scheme: dark)")' in page
+    assert 'dark.addEventListener("change", follow);' in page
 
 
 def test_basic_is_still_and_has_no_drawing():

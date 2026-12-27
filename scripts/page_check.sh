@@ -172,7 +172,7 @@ done
 case_run ace-ready 12000 '{"inject": "early"}' ace=1 dashed=1 styled=3 lighton r401=0 \
     'notext=Light on' 'notext=Light off' \
     'text=28% humidity · 31° · not drying' text=LOADED 'text=Start drying' \
-    'text=60°' 'text=>2 h</button>' 'text=>8 h</button>' 'text=h:mm' 'text=aria-label="Auto-feed" aria-pressed="true"' 'text=<span class="step"><button' \
+    'text=60°' 'text=>2 h</button>' 'text=>8 h</button>' 'text=h:mm' 'text=aria-label="Auto Feed" aria-pressed="true"' 'text=<span class="step"><button' \
     noposts only-known
 case_run ace-drying 12000 '{"inject": "early", "ace": "drying", "light": "off"}' ace=1 \
     lightoff 'notext=Light on' 'notext=Light off' 'text=drying, 3 h 20 min left' \
@@ -190,7 +190,7 @@ case_run ace-clicks 16000 '{"inject": "early", "click": ["#light",
     'posted=/light {"on": false}' 'notext=Light on' 'notext=Light off' \
     'posted=/ace/drying {"action": "start", "box": 0, "minutes": 95, "temp": 65}' \
     'posted=/ace/auto_feed {"box": 0, "on": false}' 'text=Stop drying' \
-    'text=aria-label="Auto-feed" aria-pressed="false"' only-known
+    'text=aria-label="Auto Feed" aria-pressed="false"' only-known
 # The light switch from off: a click asks for on, and the switch shows on after the POST.
 case_run light-click-on 12000 '{"inject": "early", "light": "off", "click": ["#light"]}' \
     'posted=/light {"on": true}' posts=1 lighton 'notext=Light on' 'notext=Light off' r401=0
@@ -300,7 +300,7 @@ case_run speed-stuck 19000 '{"inject": "early", "speed": "stuck", "click": ["#sp
     'msg=The printer has not confirmed the new speed.'
 case_run speed-same 12000 '{"inject": "early", "click": ["#speed-standard"]}' noposts
 case_run speed-idle 12000 '{"inject": "early", "job": "idle", "click": ["#speed-sport"]}' noposts \
-    'text=Available during a print' 'text=No print running'
+    'notext=Available during a print' 'notext=No print running'
 case_run speed-nopercent 12000 '{"inject": "early", "speed": "nopercent"}' 'notext=130%' text=Sport
 case_run speed-none 12000 '{"inject": "early", "speed": "none"}' 'text=id="speed" hidden=""' \
     'notext=Available during a print</p><p' r401=0

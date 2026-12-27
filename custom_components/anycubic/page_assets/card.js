@@ -88,6 +88,13 @@ __VIEW_JS__
     set hass(hass) {
       this._hass = hass;
       this._begin();
+      this._shade();
+    }
+
+    /* Dark as the dashboard is, which follows the computer unless its user chose otherwise. */
+    _shade() {
+      var host = this._view && this.shadowRoot.querySelector("anycubic-view");
+      if (host) { host.classList.toggle("dark", !!(this._hass.themes && this._hass.themes.darkMode)); }
     }
 
     getCardSize() { return 14; }
@@ -113,6 +120,7 @@ __VIEW_JS__
       this._doc = null;
       drawing(root, host);
       this._view = view(root, host, this._call.bind(this));
+      this._shade();
       this._view.start();
     }
 

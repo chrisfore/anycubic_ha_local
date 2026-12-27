@@ -7,6 +7,7 @@
           border-radius: var(--ha-card-border-radius, 12px); --under: 330px; }
   anycubic-view.big { overflow: hidden; }
   anycubic-view.dials { background: linear-gradient(#fff, #f2f5fa 40%, #d4dae8); }
+  anycubic-view.dials.dark { background: linear-gradient(var(--surface), var(--navy) 40%, var(--night)); }
   anycubic-view .wrap:not(.narrow) > .stage { position: relative; height: auto; align-self: stretch; min-height: 560px; }
   anycubic-view .side, anycubic-view.dials .wrap { min-height: 0; }
   anycubic-view.basic .wrap > .stage { position: static; height: auto; min-height: 0; }

@@ -20,6 +20,12 @@ __DRAWING_JS__}(document, document.body));
 <script nonce="__NONCE__">
 (function (root, host) {
   "use strict";
+  /* Dark as the computer is, and as it changes. */
+  var dark = window.matchMedia("(prefers-color-scheme: dark)");
+  function follow() { host.classList.toggle("dark", dark.matches); }
+  dark.addEventListener("change", follow);
+  follow();
+
   /* Every address is relative to this page's own path, so the printer named in it (if any)
      is kept. OrcaSlicer adds its API key to each fetch the page makes by replacing
      window.fetch with a wrapper of its own. A call without the key counts as a failed login

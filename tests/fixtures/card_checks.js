@@ -149,6 +149,76 @@ const checks = {
     await c.press(c.$("sure-yes"));
     return asked && same(c.last(), ["button.press", "button.p_clear", {}]);
   },
+  async "asks right at the button, in every look"() {
+    const wrong = [];
+    for (const look of ["mountain", "dials", "basic"]) {
+      const c = await card(home((d) => {
+        d.job.state = "Operational"; d.status.more.again = true; d.status.more.bed.available = true;
+      }), { look });
+      for (const button of [c.named("Bed is clear"), c.$("again"), c.all(".help")[0]]) {
+        button.scrollIntoView({ block: "center" });
+        await c.press(button);
+        const box = c.all(".askbox").find((b) => !b.hidden);
+        const a = button.getBoundingClientRect(), b = box.getBoundingClientRect();
+        const gap = Math.max(b.top - a.bottom, a.top - b.bottom, b.left - a.right, a.left - b.right);
+        const v = c.$("zoom").getBoundingClientRect();
+        const covers = !(b.right <= v.left || b.left >= v.right || b.bottom <= v.top || b.top >= v.bottom);
+        const at = c.node.shadowRoot.elementFromPoint(b.left + b.width / 2, b.top + 8);
+        if (gap < 0 || gap > 12 || covers || b.top < 0 || b.bottom > window.innerHeight || !box.contains(at)
+            || c.host().scrollHeight > c.host().clientHeight + 1) {
+          wrong.push(look + " " + button.textContent + " gap " + Math.round(gap) + (covers ? " on the video" : ""));
+        }
+        c.host().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        if (!box.hidden) { wrong.push(look + " stays open"); }
+      }
+      c.node.remove();
+    }
+    if (wrong.length) { throw new Error(wrong.join("; ")); }
+    return true;
+  },
+  async "has one question open at a time, and closes it when its button goes"() {
+    const c = await card(home((d) => {
+      d.job.state = "Operational"; d.status.more.again = true; d.status.more.bed.available = true;
+    }));
+    await c.press(c.named("Bed is clear"));
+    await c.press(c.all(".help")[0]);
+    const one = c.$("sure").hidden && !c.$("help").hidden;
+    /* A press anywhere else closes it, one inside does not. */
+    await c.press(c.$("help-text"));
+    const kept = !c.$("help").hidden;
+    await c.press(c.$("name"));
+    const closed = c.$("help").hidden;
+    await c.press(c.$("again"));
+    c.h.change = null;
+    await wait(3200);
+    return one && kept && closed && c.$("sure").hidden && c.h.done.length === 0;
+  },
+  async "explains Auto Feed, beside its name and its switch"() {
+    const c = await card(home(), { look: "basic" });
+    const row = c.all(".ctlrow").find((r) => r.textContent.includes("Auto Feed"));
+    const [name, help, feed] = Array.from(row.children);
+    const near = feed.getBoundingClientRect().left - name.getBoundingClientRect().right < 60;
+    await c.press(help);
+    const says = !c.$("help").hidden && /same material and color/.test(c.$("help-text").textContent);
+    await c.press(help);
+    return near && says && c.$("help").hidden && help.getAttribute("aria-label") === "What Auto Feed does"
+      && c.h.done.length === 0;
+  },
+  async "says nothing under Idle or under the speeds it cannot change"() {
+    const c = await card(home((d) => { d.job.state = "Operational"; d.status.speed.available = false; }));
+    return c.$("pill").textContent === "Idle" && c.$("file").textContent === "" && c.$("speed-note").textContent === ""
+      && c.$("speed-sport").disabled;
+  },
+  async "is dark or light in Dials as the dashboard is"() {
+    const h = home();
+    h.themes = { darkMode: true };
+    const c = await card(h, { look: "dials" });
+    const ink = () => getComputedStyle(c.$("name")).color;
+    const dark = ink();
+    c.node.hass = Object.assign({}, h, { themes: { darkMode: false } });
+    await wait(50);
+    return dark === "rgb(255, 255, 255)" && ink() === "rgb(2, 23, 66)";
+  },
   async "has no bed button for a user who may not press it"() {
     const c = await card(home((d) => { d.status.more.bed = null; }));
     return !c.named("Bed is clear") && !!c.number("Part fan");

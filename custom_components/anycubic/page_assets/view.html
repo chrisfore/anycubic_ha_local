@@ -50,16 +50,21 @@
       <button type="button" class="lightctl" id="light" aria-pressed="false" aria-label="Light" hidden><span>Light</span><span class="switch"></span></button>
     </div>
 
-    <div class="buttons askbox" id="confirm" hidden>
+    <div class="buttons askbox" id="confirm" role="alertdialog" aria-label="Stop this print?" hidden>
       <div class="ask">Stop this print?</div>
       <button type="button" class="stop" id="stop-yes">Stop</button>
       <button type="button" id="stop-no">Keep printing</button>
     </div>
 
-    <div class="buttons askbox" id="sure" hidden>
+    <div class="buttons askbox" id="sure" role="alertdialog" aria-labelledby="sure-text" hidden>
       <div class="ask" id="sure-text"></div>
       <button type="button" id="sure-yes"></button>
       <button type="button" id="sure-no">Cancel</button>
+    </div>
+
+    <div class="buttons askbox" id="help" role="dialog" aria-label="Help" hidden>
+      <p id="help-text"></p>
+      <button type="button" id="help-close">Close</button>
     </div>
 
     <div class="stack" id="aces" hidden></div>

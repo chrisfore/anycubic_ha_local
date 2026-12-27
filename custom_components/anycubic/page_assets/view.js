@@ -13,6 +13,8 @@
   var HOURS_MIN = 1, HOURS_MAX = 12, HOURS_DEFAULT = 4;
   /* The set times of the dryer, in minutes: to start with, and to add to a run. */
   var START_PRESETS = [120, 240, 480], ADD_PRESETS = [30, 60, 120], ADD_DEFAULT = 60;
+  var AUTO_FEED = "When a spool runs out during a print, the ACE goes on with another spool of the same "
+    + "material and color. Turn it on before the print starts.";
   var TIME_WRONG = "Type a time from 0:01 to 12:00, such as 1:30.";
   var LOOKS = ["mountain", "dials", "basic"];
   var SPEEDS = ["silent", "standard", "sport"];
@@ -49,6 +51,8 @@
   /* What only the card has (see showMore). */
   var more = { fields: {}, bed: null, again: false, bedClear: false };
   var asked = null;
+  /* The question or explanation that is open: its box, and the button it stands at. */
+  var opened = null;
 
   /* How wide the view is, as classes for the styles: a card is narrower than its window. */
   var WIDTHS = { slim: 379, narrow: 860, mid: 1150 };
@@ -59,7 +63,7 @@
     wrap.classList.toggle("full", width >= 1400);
   }
   measureWidth();
-  new ResizeObserver(measureWidth).observe(host);
+  new ResizeObserver(function () { measureWidth(); placeBox(); }).observe(host);
 
   /* What a refusal says, as the page shows it: only our own short plain-text answers. */
   function refusal(resp) {
@@ -146,7 +150,6 @@
     $("stop").disabled = inFlight || !canStop;
     $("stop-yes").disabled = inFlight;
     $("stop-no").disabled = inFlight;
-    if (!canStop) { $("confirm").hidden = true; }
     var again = more.again && s === "Operational";
     $("again").hidden = !again;
     $("again").disabled = inFlight;
@@ -159,14 +162,15 @@
       $("speed-" + mode).disabled = inFlight || !speed.available || speedWanted !== null;
       $("speed-" + mode).classList.toggle("wait", speedWanted === mode);
     });
-    text("speed-note", speedWanted !== null ? "Waiting for the printer"
-      : speed.available ? "" : "Available during a print");
+    text("speed-note", speedWanted !== null ? "Waiting for the printer" : "");
     draw();
     Object.keys(aces).forEach(function (id) { aceButtons(aces[id]); });
+    if (opened && !inFlight && opened.button.disabled) { closeBox(); }
+    placeBox();
   }
 
-  function clearJob(label) {
-    text("file", label);
+  function clearJob() {
+    text("file", "");
     text("percent", "");
     text("layer", "");
     text("left", DASH);
@@ -187,7 +191,7 @@
     state = doc.state;
     var active = ["Printing", "Pausing", "Paused", "Cancelling"].indexOf(doc.state) >= 0;
     if (!active) {
-      clearJob(doc.state === "Operational" ? "No print running" : "");
+      clearJob();
       if (doc.state === "Operational") { job.kind = "idle"; }
       return;
     }
@@ -259,7 +263,7 @@
     state = null;
     pill("Error", "error");
     message(value);
-    clearJob("");
+    clearJob();
     showTemperatures(null);
     showStatus(null);
     if (!look) { setLook(""); }
@@ -374,8 +378,7 @@
     buttons();
     return send(rel, body).then(function (taken) {
       inFlight = false;
-      $("confirm").hidden = true;
-      $("sure").hidden = true;
+      closeBox();
       buttons();
       poll();
       return taken;
@@ -409,27 +412,70 @@
   $("pause").addEventListener("click", function () {
     post("api/job", { command: "pause", action: state === "Paused" ? "resume" : "pause" });
   });
-  $("stop").addEventListener("click", function () {
-    $("confirm").hidden = false;
-  });
-  $("stop-no").addEventListener("click", function () {
-    $("confirm").hidden = true;
-  });
+  $("stop").addEventListener("click", function () { openBox("confirm", $("stop")); });
+  $("stop-no").addEventListener("click", closeBox);
   $("stop-yes").addEventListener("click", function () {
     post("api/job", { command: "cancel" });
   });
 
-  /* A question before something that cannot be taken back: its text, the button, what to send. */
-  function sure(question, label, rel) {
+  /* A question or an explanation opens at the button that was pressed, in every look: under
+     it, or above it where there is no room, and never over the video. One at a time. */
+  var BOX_GAP = 8;
+  function openBox(id, button) {
+    if (opened && opened.button === button) { return; }
+    closeBox();
+    var box = $(id);
+    box.hidden = false;
+    var at = button.getBoundingClientRect(), around = host.getBoundingClientRect();
+    var video = $("zoom").getBoundingClientRect();
+    var under = at.bottom + BOX_GAP + box.offsetHeight, over = at.top - BOX_GAP - box.offsetHeight;
+    var fits = under <= Math.min(around.bottom, window.innerHeight);
+    var free = over >= Math.max(around.top, 0) && (over >= video.bottom || at.top <= video.top
+      || at.left >= video.right);
+    opened = { box: box, button: button, above: !fits && (free || under > around.bottom) };
+    placeBox();
+    box.scrollIntoView({ block: "nearest" });
+    box.querySelector("button:last-of-type").focus({ preventScroll: true });
+  }
+
+  /* Again after every change of the page: what is above the button can grow or go. */
+  function placeBox() {
+    if (!opened) { return; }
+    var box = opened.box, at = opened.button.getBoundingClientRect(), around = host.getBoundingClientRect();
+    if (!at.width) { closeBox(); return; }
+    box.style.left = box.style.top = "0";
+    var zero = box.getBoundingClientRect();
+    var x = clamp(at.left, around.left + BOX_GAP, Math.max(around.left + BOX_GAP, around.right - BOX_GAP - zero.width));
+    var y = opened.above ? at.top - BOX_GAP - zero.height : at.bottom + BOX_GAP;
+    box.style.left = x - zero.left + "px";
+    box.style.top = y - zero.top + "px";
+  }
+
+  function closeBox() {
+    if (!opened) { return; }
+    var was = opened, inside = was.box.contains(root.activeElement);
+    opened = null;
+    was.box.hidden = true;
+    if (inside) { was.button.focus({ preventScroll: true }); }
+  }
+
+  /* A press anywhere else is a no. */
+  host.addEventListener("click", function (event) {
+    if (opened && !opened.box.contains(event.target) && !opened.button.contains(event.target)) { closeBox(); }
+  });
+  $("help-close").addEventListener("click", closeBox);
+
+  /* A question before something that cannot be taken back: its button, its text, the answer, what to send. */
+  function sure(button, question, label, rel) {
     text("sure-text", question);
     text("sure-yes", label);
     asked = rel;
-    $("sure").hidden = false;
+    openBox("sure", button);
   }
-  $("sure-no").addEventListener("click", function () { $("sure").hidden = true; });
+  $("sure-no").addEventListener("click", closeBox);
   $("sure-yes").addEventListener("click", function () { post(asked, {}); });
   $("again").addEventListener("click", function () {
-    sure("Print the last file again?", "Print again", "api/anycubic/print_again");
+    sure($("again"), "Print the last file again?", "Print again", "api/anycubic/print_again");
   });
 
   $("light").addEventListener("click", function () {
@@ -451,7 +497,7 @@
   });
   /* In a card on the view itself: what is around it outlives it, and would keep it. */
   (root === document ? document : host).addEventListener("keydown", function (event) {
-    if (event.key === "Escape") { viewer(false); }
+    if (event.key === "Escape") { viewer(false); closeBox(); }
   });
 
   /* --- the print speed --------------------------------------------------------------- */
@@ -600,9 +646,17 @@
     v.stepRow.appendChild(v.add);
     v.stepRow.appendChild(v.dry);
     var feedRow = el("div", "ctlrow");
-    feedRow.appendChild(el("span", "grow", "Auto-feed"));
+    feedRow.appendChild(el("span", "", "Auto Feed"));
+    v.help = button("help", "?");
+    v.help.setAttribute("aria-label", "What Auto Feed does");
+    v.help.addEventListener("click", function () {
+      if (opened && opened.button === v.help) { closeBox(); return; }
+      text("help-text", AUTO_FEED);
+      openBox("help", v.help);
+    });
+    feedRow.appendChild(v.help);
     v.feed = button("switch");
-    v.feed.setAttribute("aria-label", "Auto-feed");
+    v.feed.setAttribute("aria-label", "Auto Feed");
     feedRow.appendChild(v.feed);
     ctl.appendChild(v.stepRow);
     ctl.appendChild(feedRow);
@@ -869,7 +923,7 @@
       cell.appendChild(el("span", "", "Bed"));
       more.bed = button("", "Bed is clear");
       more.bed.addEventListener("click", function () {
-        sure("Is the bed empty?", "Bed is clear", "api/anycubic/bed_clear");
+        sure(more.bed, "Is the bed empty?", "Bed is clear", "api/anycubic/bed_clear");
       });
       cell.appendChild(more.bed);
       box.appendChild(cell);
