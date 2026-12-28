@@ -36,7 +36,7 @@ at(24) {
         let posts = (seen["posts"] as? [Any])?.count ?? 0
         let want = hang ? "false|stop on|video|Home Assistant did not answer in time. Check the printer before you press it again."
                         : "true|stop on|video|"
-        let good = page == want && peak <= 2 && streams >= 6 && posts == 1
+        let good = page == want && peak <= 3 && streams >= 6 && posts == 1
         print(good ? "OK" : "FAIL", hang ? "hang" : "ok", page, "streams", streams, "at once", peak, "posts", posts)
         view.takeSnapshot(with: nil) { picture, _ in
             if CommandLine.arguments.count > 3, let tiff = picture?.tiffRepresentation,

@@ -585,7 +585,7 @@ def test_every_request_has_a_time_limit_and_no_picture_is_left_streaming():
     assert 'reject(LATE);' in view and "control.abort();" in view
     assert "<img" not in asset("view.html")
     assert view.count('createElement("img")') == 1
-    assert '$("cam").replaceChildren();' in view
+    assert "if (shown) { shown.remove(); }" in view and "if (old !== shown) { old.remove(); }" in view
 
 
 def test_the_token_request_answers_like_fetch(tmp_path):

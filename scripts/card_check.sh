@@ -26,7 +26,7 @@ for _ in $(seq 60); do
 done
 profile=$(mktemp -d "${TMPDIR:-/tmp}/card-check-XXXXXX")
 timeout 240 "$chromium" --headless --no-sandbox --disable-gpu --force-prefers-reduced-motion \
-    --window-size=1300,900 --user-data-dir="$profile" --virtual-time-budget=200000 --dump-dom \
+    --window-size=1300,900 --user-data-dir="$profile" --virtual-time-budget=300000 --dump-dom \
     "http://127.0.0.1:$port/" > "$out/card_dom.html" 2> /dev/null
 kill "$stub"
 wait "$stub" 2> /dev/null

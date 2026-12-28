@@ -370,6 +370,32 @@ const checks = {
     return at && c.says().includes("did not answer in time") && !c.$("stop").disabled
       && !c.$("speed-sport").disabled && c.$("speed-note").textContent === "";
   },
+  async "waits longer for Print again, which the printer may take a minute to answer"() {
+    const c = await card(home((d) => { d.job.state = "Operational"; d.status.more.again = true; }));
+    c.h.callService = () => wait(60000).then(() => Promise.reject({ code: "x", message: "Not confirmed." }));
+    await c.press(c.$("again"));
+    await wait(600);
+    await c.press(c.$("sure-yes"));
+    await wait(30000);
+    const quiet = c.says() === "" && c.$("again").disabled;
+    await wait(30500);
+    return quiet && c.says() === "Not confirmed." && !c.$("again").disabled;
+  },
+  async "does not mix up two speed changes, one right after the other"() {
+    const c = await card(home());
+    c.h.change = (d) => { d.status.speed.mode = "sport"; };
+    await c.press(c.$("speed-sport"));
+    await wait(300);
+    const first = c.$("speed-sport").getAttribute("aria-pressed") === "true";
+    c.h.slow = 14000;
+    await c.press(c.$("speed-silent"));
+    await wait(12000);
+    const during = c.says() === "" && c.$("speed-note").textContent === "Waiting for the printer";
+    c.h.change = (d) => { d.status.speed.mode = "silent"; };
+    await wait(5000);
+    return first && during && c.says() === "" && c.$("speed-silent").getAttribute("aria-pressed") === "true"
+      && c.$("speed-note").textContent === "";
+  },
   async "asks again after a question without an answer"() {
     const c = await card(home());
     const ws = c.h.callWS;

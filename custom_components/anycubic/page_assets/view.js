@@ -5,12 +5,14 @@
   var POLL_MS = 3000;
   var CAMERA_MS = 240000;
   var UNREACHABLE = "Home Assistant did not answer. Trying again.";
-  /* How long an answer may take: a question, a button, and a dryer, which waits for the printer.
+  /* How long an answer may take: a question, a button, and two that wait for the printer: a
+     dryer and Print again.
      Past that it is given up, and taken back if it has not left yet: a request without an end
      would keep every button off for good. */
   var ASK_MS = 15000;
   var SEND_MS = 25000;
   var DRYER_MS = 90000;
+  var AGAIN_MS = 75000;
   var LATE = new Error("no answer in time");
   var NO_ANSWER = "Home Assistant did not answer in time. Check the printer before you press it again.";
   var FAILED = "The request did not succeed.";
@@ -54,6 +56,7 @@
   var speed = { mode: null, available: false, percent: null };
   var speedWanted = null;
   var speedAsked = 0;
+  var speedTimer = 0;
   /* What the drawing shows. */
   var job = { kind: "none", done: 0, at: null, label: "", left: "", layer: "" };
   var temps = {};
@@ -243,24 +246,33 @@
   /* The video, in an empty frame of its own. WebKit (OrcaSlicer on a Mac, Safari) keeps the stream
      of a picture that got another address or was taken out, and it has six connections to a
      server: after a few new addresses nothing else got through, no button and no status. Taking
-     its frame out does end a stream. An empty address: no video. */
-  var pictured = "";
+     its frame out does end a stream. The one before stays until the new one shows, or for
+     SWAP_MS. An empty address: no video. */
+  var SWAP_MS = 5000;
+  var pictured = "", shown = null;
   function picture(url) {
     if (url === pictured) { return; }
     pictured = url;
-    $("cam").replaceChildren();
+    if (!url) { shown = null; }
+    Array.from($("cam").children).forEach(function (old) { if (old !== shown) { old.remove(); } });
     if (!url) { return; }
     var frame = document.createElement("iframe");
+    function show() {
+      if (pictured !== url || shown === frame) { return; }
+      if (shown) { shown.remove(); }
+      shown = frame;
+    }
     frame.title = "Live camera";
     frame.tabIndex = -1;
     /* Again when a dashboard moves the card: the frame is empty then. */
     frame.addEventListener("load", function () {
       var page = frame.contentDocument;
-      if (!page || !page.body || page.body.firstChild) { return; }
+      if (pictured !== url || !page || !page.body || page.body.firstChild) { return; }
       var img = page.createElement("img");
       img.alt = "Live camera";
       Object.assign(img.style, { position: "absolute", left: "0", top: "0", width: "100%", height: "100%",
                                  objectFit: "contain" });
+      img.addEventListener("load", show);
       img.addEventListener("error", function () {
         if (pictured === url && frame.isConnected) { cameraLost(); }
       });
@@ -268,6 +280,7 @@
       img.src = url;
     });
     $("cam").appendChild(frame);
+    window.setTimeout(show, SWAP_MS);
   }
 
   /* The video large, over the page. The same picture, moved: no second stream. */
@@ -409,11 +422,11 @@
 
   /* Every button but the dryer's (slowpost) goes through here: one request at a time, all buttons disabled meanwhile.
      The promise it gives tells whether the request was taken. */
-  function post(rel, body) {
+  function post(rel, body, limit) {
     if (inFlight || stopped) { return; }
     inFlight = true;
     buttons();
-    return send(rel, body).then(function (taken) {
+    return send(rel, body, limit).then(function (taken) {
       inFlight = false;
       closeBox();
       buttons();
@@ -516,8 +529,8 @@
 
   /* The page can move when a box opens, so the second press of a double click can land on its
      yes: no answer is taken that soon. */
-  function yes(rel, body) {
-    if (opened && Date.now() - opened.since >= ANSWER_AFTER_MS) { post(rel, body); }
+  function yes(rel, body, limit) {
+    if (opened && Date.now() - opened.since >= ANSWER_AFTER_MS) { post(rel, body, limit); }
   }
 
   /* A press anywhere else is a no. */
@@ -534,7 +547,9 @@
     openBox("sure", button);
   }
   $("sure-no").addEventListener("click", closeBox);
-  $("sure-yes").addEventListener("click", function () { yes(asked, {}); });
+  $("sure-yes").addEventListener("click", function () {
+    yes(asked, {}, asked === "api/anycubic/print_again" ? AGAIN_MS : undefined);
+  });
   $("again").addEventListener("click", function () {
     sure($("again"), "Print the last file again?", "Print again", "api/anycubic/print_again");
   });
@@ -570,12 +585,13 @@
       if (inFlight || stopped || speed.mode === mode) { return; }
       /* Shown as wanted from the press on, not only once it was taken. */
       speedWanted = mode;
+      window.clearTimeout(speedTimer);
       post("api/anycubic/speed", { mode: mode }).then(function (taken) {
         if (!taken) {
           speedWanted = null;
         } else if (speedWanted === mode) {
           speedAsked = Date.now();
-          window.setTimeout(askSpeed, SPEED_ASK_MS);
+          speedTimer = window.setTimeout(askSpeed, SPEED_ASK_MS);
         }
         buttons();
       });
@@ -591,7 +607,7 @@
       return;
     }
     poll();
-    window.setTimeout(askSpeed, SPEED_ASK_MS);
+    speedTimer = window.setTimeout(askSpeed, SPEED_ASK_MS);
   }
 
   function showSpeed(doc) {
