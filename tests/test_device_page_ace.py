@@ -1027,7 +1027,7 @@ async def test_drying_changes_only_the_named_box(api):
 
 def test_the_page_sends_one_request_at_a_time():
     page = octo.DEVICE_PAGE
-    begin = page.index("  function post(rel, body) {")
+    begin = page.index("  function post(rel, body, limit) {")
     body = page[begin:page.index("\n  }\n", begin)]
     assert "if (inFlight || stopped) { return; }" in body
     assert "inFlight = true;" in body and "inFlight = false;" in body
