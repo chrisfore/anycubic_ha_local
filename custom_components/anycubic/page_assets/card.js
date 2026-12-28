@@ -24,7 +24,7 @@ __VIEW_JS__
         stopped = true;
         while (timers.length) { window.clearInterval(timers.pop()); }
         /* Without its address the picture stops: the stream ends with the card. */
-        $("cam").removeAttribute("src");
+        picture("");
       }
     };
   }

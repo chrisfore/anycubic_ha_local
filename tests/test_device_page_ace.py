@@ -884,7 +884,7 @@ def test_the_page_reaches_the_new_routes_only_through_call():
         assert route in page, route
         for line in page.splitlines():
             if route in line:
-                assert "call(" in line or "post(" in line, line
+                assert "ask(" in line or "post(" in line, line
     # Every POST goes through post(), which goes through call().
     assert len(re.findall(r'method: "POST"', page)) == 1
 

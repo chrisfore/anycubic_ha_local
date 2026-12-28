@@ -1,9 +1,18 @@
   /* The view, shared by the printer page and the dashboard card. The script it is put into
      gives it: root (where its elements are), host (the element around them), NO_KEY (what to
-     say when it must stop), and call(path, options), which answers as fetch does. */
+     say when it must stop), and call(path, options, signal), which answers as fetch does and
+     gives up when the signal says so, where it can. */
   var POLL_MS = 3000;
   var CAMERA_MS = 240000;
   var UNREACHABLE = "Home Assistant did not answer. Trying again.";
+  /* How long an answer may take: a question, a button, and a dryer, which waits for the printer.
+     Past that it is given up, and taken back if it has not left yet: a request without an end
+     would keep every button off for good. */
+  var ASK_MS = 15000;
+  var SEND_MS = 25000;
+  var DRYER_MS = 90000;
+  var LATE = new Error("no answer in time");
+  var NO_ANSWER = "Home Assistant did not answer in time. Check the printer before you press it again.";
   var FAILED = "The request did not succeed.";
   var CAMERA_OFF = "Camera unavailable";
   var DASH = "–";
@@ -223,13 +232,42 @@
 
   function noCamera(note) {
     cameraShown = false;
-    var img = $("cam");
-    img.hidden = true;
-    img.removeAttribute("src");
+    picture("");
+    $("cam").hidden = true;
     text("camnote", note);
     $("camnote").hidden = false;
     $("zoom").disabled = true;
     viewer(false);
+  }
+
+  /* The video, in an empty frame of its own. WebKit (OrcaSlicer on a Mac, Safari) keeps the stream
+     of a picture that got another address or was taken out, and it has six connections to a
+     server: after a few new addresses nothing else got through, no button and no status. Taking
+     its frame out does end a stream. An empty address: no video. */
+  var pictured = "";
+  function picture(url) {
+    if (url === pictured) { return; }
+    pictured = url;
+    $("cam").replaceChildren();
+    if (!url) { return; }
+    var frame = document.createElement("iframe");
+    frame.title = "Live camera";
+    frame.tabIndex = -1;
+    /* Again when a dashboard moves the card: the frame is empty then. */
+    frame.addEventListener("load", function () {
+      var page = frame.contentDocument;
+      if (!page || !page.body || page.body.firstChild) { return; }
+      var img = page.createElement("img");
+      img.alt = "Live camera";
+      Object.assign(img.style, { position: "absolute", left: "0", top: "0", width: "100%", height: "100%",
+                                 objectFit: "contain" });
+      img.addEventListener("error", function () {
+        if (pictured === url && frame.isConnected) { cameraLost(); }
+      });
+      page.body.appendChild(img);
+      img.src = url;
+    });
+    $("cam").appendChild(frame);
   }
 
   /* The video large, over the page. The same picture, moved: no second stream. */
@@ -287,13 +325,13 @@
   function poll() {
     if (polling || stopped) { return; }
     polling = true;
-    call("api/job").then(function (resp) {
+    ask("api/job").then(function (resp) {
       if (resp.status === 401) { stop(); return null; }
       if (!resp.ok) { return refusal(resp).then(live(trouble)); }
       return resp.json().then(function (job) {
         if (stopped) { return null; }
         showJob(job);
-        return call("api/printer").then(function (printer) {
+        return ask("api/printer").then(function (printer) {
           if (printer.status === 401) { stop(); return null; }
           if (printer.ok) { return printer.json().then(live(showTemperatures)); }
           showTemperatures(null);
@@ -301,7 +339,7 @@
         });
       }).then(function () {
         if (stopped) { return null; }
-        return call("api/anycubic/status").then(function (extra) {
+        return ask("api/anycubic/status").then(function (extra) {
           if (extra.status === 401) { stop(); return null; }
           if (extra.ok) { return extra.json().then(live(showStatus)); }
           showStatus(null);
@@ -335,7 +373,7 @@
   function camera() {
     if (stopped) { return; }
     cameraAsked = Date.now();
-    call("api/anycubic/camera").then(function (resp) {
+    ask("api/anycubic/camera").then(function (resp) {
       if (resp.status === 401) { stop(); return null; }
       if (!resp.ok) { noCamera(CAMERA_OFF); return null; }
       return resp.json().then(function (doc) {
@@ -346,9 +384,8 @@
           noCamera(CAMERA_OFF);
           return;
         }
-        var img = $("cam");
-        if (img.getAttribute("src") !== url) { img.src = url; }
-        img.hidden = false;
+        $("cam").hidden = false;
+        picture(url);
         $("camnote").hidden = true;
         $("zoom").disabled = false;
         cameraShown = true;
@@ -358,12 +395,12 @@
     });
   }
 
-  $("cam").addEventListener("error", function () {
+  function cameraLost() {
     /* The camera's access token changes over time: ask for a new address, at most every
        ten seconds. */
     noCamera("Reconnecting the camera");
     if (!stopped && Date.now() - cameraAsked > 10000) { camera(); }
-  });
+  }
 
   function answered(value) {
     message(value);
@@ -387,20 +424,38 @@
 
   /* For a request the printer takes several seconds to carry out: the other buttons, Stop
      above all, work meanwhile. The caller sees to it that it is sent once. */
-  function slowpost(rel, body) {
-    return send(rel, body).then(function (taken) { poll(); return taken; });
+  function slowpost(rel, body, limit) {
+    return send(rel, body, limit).then(function (taken) { poll(); return taken; });
   }
 
-  function send(rel, body) {
+  /* call(), given up after a time. */
+  function ask(rel, options, limit) {
+    var control = window.AbortController ? new window.AbortController() : null;
+    return new Promise(function (resolve, reject) {
+      var timer = window.setTimeout(function () {
+        reject(LATE);
+        if (control) { control.abort(); }
+      }, limit || ASK_MS);
+      call(rel, options, control ? control.signal : undefined).then(function (resp) {
+        window.clearTimeout(timer);
+        resolve(resp);
+      }, function (error) {
+        window.clearTimeout(timer);
+        reject(error);
+      });
+    });
+  }
+
+  function send(rel, body, limit) {
     message("");
     actionAt = 0;
     var taken = false;
-    return call(rel, { method: "POST", body: body }).then(function (resp) {
+    return ask(rel, { method: "POST", body: body }, limit || SEND_MS).then(function (resp) {
       if (resp.status === 401) { stop(); return null; }
       if (resp.ok) { taken = true; return null; }
       return refusal(resp).then(function (text) { if (!stopped) { answered(text); } });
-    }).catch(function () {
-      if (!stopped) { answered(UNREACHABLE); }
+    }).catch(function (error) {
+      if (!stopped) { answered(error === LATE ? NO_ANSWER : UNREACHABLE); }
     }).then(function () { return taken && !stopped; });
   }
 
@@ -498,7 +553,7 @@
   $("zoom").addEventListener("click", function () { viewer($("viewer").hidden); });
   $("viewer-close").addEventListener("click", function () { viewer(false); });
   $("viewer-window").addEventListener("click", function () {
-    cameraWindow($("cam").getAttribute("src"));
+    cameraWindow(pictured);
     viewer(false);
   });
   /* In a card on the view itself: what is around it outlives it, and would keep it. */
@@ -512,11 +567,17 @@
      one that ignores the change must not read as changed. */
   SPEEDS.forEach(function (mode) {
     $("speed-" + mode).addEventListener("click", function () {
-      if (speed.mode === mode) { return; }
-      after(post("api/anycubic/speed", { mode: mode }), function () {
-        speedWanted = mode;
-        speedAsked = Date.now();
-        window.setTimeout(askSpeed, SPEED_ASK_MS);
+      if (inFlight || stopped || speed.mode === mode) { return; }
+      /* Shown as wanted from the press on, not only once it was taken. */
+      speedWanted = mode;
+      post("api/anycubic/speed", { mode: mode }).then(function (taken) {
+        if (!taken) {
+          speedWanted = null;
+        } else if (speedWanted === mode) {
+          speedAsked = Date.now();
+          window.setTimeout(askSpeed, SPEED_ASK_MS);
+        }
+        buttons();
       });
     });
   });
@@ -709,7 +770,7 @@
     v.adding = body.action === "add";
     v.sending = true;
     if (v.doc) { showAce(v, v.doc); }
-    slowpost("api/anycubic/ace/drying", body).then(function (taken) {
+    slowpost("api/anycubic/ace/drying", body, DRYER_MS).then(function (taken) {
       v.adding = v.sending = false;
       /* The last status can be from before, or from the moment the dryer was off. */
       if (taken && v.doc && v.doc.drying) {

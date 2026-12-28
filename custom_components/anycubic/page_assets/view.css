@@ -81,7 +81,10 @@
            font: 14px Inter, system-ui, sans-serif; text-transform: none; letter-spacing: 0; }
   .frame:disabled { opacity: 1; cursor: default; }
   .frame:active { transform: none; }
-  .frame img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
+  /* The picture's frame lets every click through to the button around it. Light, as the empty page
+     in it is: were the two not the same, the browser would paint it white under a dark dashboard. */
+  .frame iframe { position: absolute; left: 0; top: 0; width: 100%; height: 100%; border: 0; display: block;
+                  pointer-events: none; color-scheme: light; }
   .viewer { position: fixed; z-index: 30; left: 0; top: 0; width: 100%; height: 100%; background: var(--night);
             display: flex; align-items: flex-end; justify-content: center; gap: 12px; padding: 11px; border: 0; }
   .viewer button { width: 230px; }

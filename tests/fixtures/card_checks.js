@@ -60,6 +60,11 @@ async function card(h, config) {
     $: (id) => node.shadowRoot.getElementById(id),
     all,
     host: () => node.shadowRoot.querySelector("anycubic-view"),
+    video: () => {
+      const frame = node.shadowRoot.querySelector("#cam iframe");
+      const img = frame && frame.contentDocument.querySelector("img");
+      return img ? img.getAttribute("src") : null;
+    },
     says: () => node.shadowRoot.getElementById("message").textContent,
     named: (label) => all("button").find((b) => b.textContent === label && !b.hidden),
     last: () => h.done[h.done.length - 1],
@@ -102,14 +107,14 @@ const checks = {
   },
   async "shows the video and says where it is from"() {
     const c = await card(home());
-    return c.$("cam").getAttribute("src") === "/api/camera_proxy_stream/camera.p?token=abc"
+    return c.video() === "/api/camera_proxy_stream/camera.p?token=abc"
       && !c.$("cam").hidden && c.$("source").textContent.includes("Printer camera");
   },
   async "takes no camera address but Home Assistant's own"() {
     /* One that would load: a foreign address that fails is taken out anyway. */
     const pixel = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
     const c = await card(home((d) => { d.camera.url = pixel; }));
-    return c.$("cam").hidden && !c.$("cam").getAttribute("src");
+    return c.$("cam").hidden && !c.$("cam").firstChild;
   },
   async "asks for the printer it is set to"() {
     const c = await card(home(), { device: "abc" });
@@ -339,6 +344,42 @@ const checks = {
     await wait(3200);
     return c.$("nozzle").textContent === "–" && c.$("pill").textContent === "Offline";
   },
+  async "has one video, also when its address changes or the card is moved"() {
+    /* The page itself asks again after minutes; an ended stream asks at once after 10 s. */
+    const c = await card(home());
+    const first = c.$("cam").firstChild;
+    const box = document.createElement("div");
+    place.appendChild(box);
+    box.appendChild(c.node);
+    await wait(300);
+    const moved = c.video() === "/api/camera_proxy_stream/camera.p?token=abc" && c.$("cam").childElementCount === 1;
+    await wait(10500);
+    c.h.change = (d) => { d.camera.url = "/api/camera_proxy_stream/camera.p?token=new"; };
+    await wait(3200);
+    c.$("cam").firstChild.contentDocument.querySelector("img").dispatchEvent(new Event("error"));
+    await wait(300);
+    return moved && !first.isConnected && c.$("cam").childElementCount === 1
+      && c.video() === "/api/camera_proxy_stream/camera.p?token=new";
+  },
+  async "gives a press without an answer back, and says so"() {
+    const c = await card(home());
+    c.h.callService = () => new Promise(() => {});
+    c.$("speed-sport").click();
+    const at = c.$("speed-note").textContent === "Waiting for the printer" && c.$("stop").disabled;
+    await wait(25500);
+    return at && c.says().includes("did not answer in time") && !c.$("stop").disabled
+      && !c.$("speed-sport").disabled && c.$("speed-note").textContent === "";
+  },
+  async "asks again after a question without an answer"() {
+    const c = await card(home());
+    const ws = c.h.callWS;
+    c.h.callWS = () => new Promise(() => {});
+    await wait(18500);
+    const said = c.says().includes("did not answer");
+    c.h.callWS = ws;
+    await wait(18500);
+    return said && c.$("pill").textContent === "Printing" && c.says() === "";
+  },
   async "keeps the look on this device, for this printer"() {
     localStorage.clear();
     const c = await card(home());
@@ -370,7 +411,7 @@ const checks = {
     await wait(50);
     const asked = c.h.asked.length;
     await wait(6500);
-    const quiet = c.h.asked.length === asked && !cam.getAttribute("src");
+    const quiet = c.h.asked.length === asked && !cam.firstChild;
     place.appendChild(c.node);
     await wait(400);
     return quiet && c.h.asked.length > asked && c.$("name").textContent === "My printer";

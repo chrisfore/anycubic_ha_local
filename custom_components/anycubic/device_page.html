@@ -88,7 +88,7 @@ __DRAWING_JS__}(document, document.body));
   }
 
   /* A call with the token from the address, by XMLHttpRequest. */
-  function request(url, options, token) {
+  function request(url, options, token, signal) {
     return new Promise(function (resolve, reject) {
       var xhr = new NativeRequest();
       xhr.open(options ? options.method : "GET", url);
@@ -99,18 +99,19 @@ __DRAWING_JS__}(document, document.body));
       xhr.onerror = xhr.onabort = xhr.ontimeout = function () {
         reject(new Error("no answer"));
       };
+      if (signal) { signal.addEventListener("abort", function () { xhr.abort(); }); }
       xhr.send(options ? JSON.stringify(options.body) : null);
     });
   }
 
   /* The only way the page reaches the API: with the token from the address when there is
      one (to this page's own API only), else through OrcaSlicer's wrapper. */
-  function call(rel, options) {
+  function call(rel, options, signal) {
     if (stopped) { return Promise.reject(new Error("stopped")); }
     if (fragmentKey !== null) {
       var url = ownAddress(rel);
       if (url === null) { return Promise.reject(new Error("not our address")); }
-      return request(url, options, fragmentKey);
+      return request(url, options, fragmentKey, signal);
     }
     if (!keyed()) { return Promise.reject(new Error("no key")); }
     var init = { cache: "no-store", credentials: "same-origin" };
@@ -119,7 +120,17 @@ __DRAWING_JS__}(document, document.body));
       init.headers = { "Content-Type": "application/json" };
       init.body = JSON.stringify(options.body);
     }
-    return window.fetch(base + rel, init);
+    if (signal) { init.signal = signal; }
+    /* Read to its end here, so that the time limit is on all of it. */
+    return window.fetch(base + rel, init).then(function (resp) {
+      return resp.text().then(function (body) {
+        return {
+          status: resp.status, ok: resp.ok, headers: resp.headers,
+          text: function () { return Promise.resolve(body); },
+          json: function () { return new Promise(function (done) { done(JSON.parse(body)); }); }
+        };
+      });
+    });
   }
 
 __VIEW_JS__

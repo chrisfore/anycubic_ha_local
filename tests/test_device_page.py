@@ -22,6 +22,7 @@ from custom_components.anycubic.const import (
     CONF_CAMERA_SOURCE,
     DOMAIN,
 )
+from custom_components.anycubic.device_page import asset
 
 NO_KEY = ("Open this page from OrcaSlicer's Device tab, with the API key set, or add #key= and"
           " a Home Assistant token to the Device UI address.")
@@ -543,7 +544,7 @@ def test_the_fragment_key_goes_only_into_the_header():
     assert uses == [
         "var fragmentKey = takeFragmentKey();",
         "if (fragmentKey !== null) {",
-        "return request(url, options, fragmentKey);",
+        "return request(url, options, fragmentKey, signal);",
         "if (fragmentKey !== null) { start(); }",
     ], uses
     # The token itself lives in takeFragmentKey only as the match it returns.
@@ -559,9 +560,9 @@ def test_call_prefers_the_fragment_and_sends_it_only_to_our_api():
     stopped = body.index('if (stopped) { return Promise.reject(new Error("stopped")); }')
     fragment = body.index("if (fragmentKey !== null) {")
     guard = body.index("var url = ownAddress(rel);")
-    xhr = body.index("return request(url, options, fragmentKey);")
+    xhr = body.index("return request(url, options, fragmentKey, signal);")
     wrapper = body.index('if (!keyed()) { return Promise.reject(new Error("no key")); }')
-    fetch = body.index("return window.fetch(base + rel, init);")
+    fetch = body.index("return window.fetch(base + rel, init)")
     assert stopped < fragment < guard < xhr < wrapper < fetch
     assert 'if (url === null) { return Promise.reject(new Error("not our address")); }' in body
     sender = _page_function("request")
@@ -573,6 +574,18 @@ def test_call_prefers_the_fragment_and_sends_it_only_to_our_api():
     # Taken when the script starts, as the native fetch is.
     assert page.index("var NativeRequest = window.XMLHttpRequest;") < page.index(
         "var fragmentKey = takeFragmentKey();")
+
+
+def test_every_request_has_a_time_limit_and_no_picture_is_left_streaming():
+    """A request without an end keeps the buttons off for good. WebKit keeps the stream of a
+    picture that got another address, and six of those are all its connections: the video is
+    in a frame that is taken out (scripts/webkit_check.sh proves it, on a Mac)."""
+    view = asset("view.js")
+    assert view.count(" call(rel, options, control") == 1 and "call(\"api/" not in view
+    assert 'reject(LATE);' in view and "control.abort();" in view
+    assert "<img" not in asset("view.html")
+    assert view.count('createElement("img")') == 1
+    assert '$("cam").replaceChildren();' in view
 
 
 def test_the_token_request_answers_like_fetch(tmp_path):
