@@ -415,12 +415,12 @@
   $("stop").addEventListener("click", function () { openBox("confirm", $("stop")); });
   $("stop-no").addEventListener("click", closeBox);
   $("stop-yes").addEventListener("click", function () {
-    post("api/job", { command: "cancel" });
+    yes("api/job", { command: "cancel" });
   });
 
   /* A question or an explanation opens at the button that was pressed, in every look: under
      it, or above it where there is no room, and never over the video. One at a time. */
-  var BOX_GAP = 8;
+  var BOX_GAP = 8, ANSWER_AFTER_MS = 500;
   function openBox(id, button) {
     if (opened && opened.button === button) { return; }
     closeBox();
@@ -432,7 +432,7 @@
     var fits = under <= Math.min(around.bottom, window.innerHeight);
     var free = over >= Math.max(around.top, 0) && (over >= video.bottom || at.top <= video.top
       || at.left >= video.right);
-    opened = { box: box, button: button, above: !fits && (free || under > around.bottom) };
+    opened = { box: box, button: button, since: Date.now(), above: !fits && (free || under > around.bottom) };
     placeBox();
     box.scrollIntoView({ block: "nearest" });
     box.querySelector("button:last-of-type").focus({ preventScroll: true });
@@ -459,6 +459,12 @@
     if (inside) { was.button.focus({ preventScroll: true }); }
   }
 
+  /* The page can move when a box opens, so the second press of a double click can land on its
+     yes: no answer is taken that soon. */
+  function yes(rel, body) {
+    if (opened && Date.now() - opened.since >= ANSWER_AFTER_MS) { post(rel, body); }
+  }
+
   /* A press anywhere else is a no. */
   host.addEventListener("click", function (event) {
     if (opened && !opened.box.contains(event.target) && !opened.button.contains(event.target)) { closeBox(); }
@@ -473,7 +479,7 @@
     openBox("sure", button);
   }
   $("sure-no").addEventListener("click", closeBox);
-  $("sure-yes").addEventListener("click", function () { post(asked, {}); });
+  $("sure-yes").addEventListener("click", function () { yes(asked, {}); });
   $("again").addEventListener("click", function () {
     sure($("again"), "Print the last file again?", "Print again", "api/anycubic/print_again");
   });

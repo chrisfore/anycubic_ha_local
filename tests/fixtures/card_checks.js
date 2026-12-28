@@ -128,6 +128,7 @@ const checks = {
     const c = await card(home());
     await c.press(c.$("stop"));
     const asked = c.h.done.length === 0 && !c.$("confirm").hidden;
+    await wait(600);
     await c.press(c.$("stop-yes"));
     return asked && c.h.done.length === 1 && same(c.last(), ["button.press", "button.p_stop", {}]);
   },
@@ -139,6 +140,7 @@ const checks = {
     await c.press(c.$("sure-no"));
     const kept = c.h.done.length === 0 && c.$("sure").hidden;
     await c.press(c.$("again"));
+    await wait(600);
     await c.press(c.$("sure-yes"));
     return shown && asked && kept && same(c.last(), ["button.press", "button.p_again", {}]);
   },
@@ -146,8 +148,22 @@ const checks = {
     const c = await card(home((d) => { d.status.more.bed.available = true; }));
     await c.press(c.named("Bed is clear"));
     const asked = c.h.done.length === 0 && c.$("sure-text").textContent === "Is the bed empty?";
+    await wait(600);
     await c.press(c.$("sure-yes"));
     return asked && same(c.last(), ["button.press", "button.p_clear", {}]);
+  },
+  async "takes no answer from the second press of a double click"() {
+    const c = await card(home());
+    c.$("stop").click();
+    c.$("stop-yes").click();
+    await wait(150);
+    const kept = c.h.done.length === 0 && !c.$("confirm").hidden;
+    c.h.change = (d) => { d.job.state = "Operational"; d.status.more.again = true; };
+    await wait(3200);
+    c.$("again").click();
+    c.$("sure-yes").click();
+    await wait(150);
+    return kept && c.h.done.length === 0 && !c.$("sure").hidden;
   },
   async "asks right at the button, in every look"() {
     const wrong = [];
