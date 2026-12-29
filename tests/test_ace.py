@@ -897,3 +897,48 @@ async def test_a_percent_the_ace_does_not_know_is_hidden(hass):
         assert hidden() == [ours, None, None, user]
         await report(60, 100, 0, 0)
         assert hidden() == [None, None, ours, user]
+
+
+# --- a slot whose spool was taken out (issue #31) ------------------------------------------
+
+@pytest.mark.parametrize(("slot", "shown"), [
+    # The printer keeps sending the last spool's material, color, tag and percent.
+    (_slot(status=4, edit_status=2), "Empty"),
+    (_slot(status=4), "Empty"),
+    (_slot(type="", status=4, edit_status=2), "Empty"),
+    # Described by its tag (0) or by hand (1): a spool is there, whatever the status says.
+    (_slot(status=4, edit_status=0), "PLA+"),
+    (_slot(status=4, edit_status=1), "PLA+"),
+    # Feeding, for some seconds at the start of a job, and reading the tag.
+    (_slot(status=1, edit_status=1), "PLA+"),
+    (_slot(status=8, edit_status=2), "PLA+"),
+    # A new spool nobody has described yet.
+    (_slot(type="", status=5, edit_status=2), "Unknown"),
+    (_slot(status=5, edit_status=2), "PLA+"),
+])
+async def test_a_slot_without_a_spool_is_empty(hass, slot, shown):
+    from custom_components.anycubic.octoprint import _box_document
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="SER-1", data={"host": "1.2.3.4"})
+    entry.add_to_hass(hass)
+    with patch("custom_components.anycubic.do_handshake", return_value=HS), \
+         patch("custom_components.anycubic.coordinator.mqtt_mod.AnycubicMqtt", FakeTransport):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        coord = entry.runtime_data
+        # The spool was in, then this report comes.
+        for reading in (_slot(), slot):
+            coord._apply("multiColorBox", {"multi_color_box": [
+                {"id": 0, "loaded_slot": -1, "slots": [reading]}]})
+        await hass.async_block_till_done()
+    state = hass.states.get("sensor.ace_2_slot_1")
+    assert state.state == shown
+    on_page = _box_document(coord, coord.data.ace[0])["slots"][0]
+    if shown == "Empty":
+        assert {key: state.attributes[key] for key in
+                ("material", "color", "sku", "remaining", "loaded")} == {
+            "material": None, "color": None, "sku": None, "remaining": None, "loaded": False}
+        assert on_page == {"index": 0, "material": None, "color": None, "remaining": None,
+                           "loaded": False}
+    elif shown == "PLA+":
+        assert state.attributes["color"] == on_page["color"] == "#6A6DCD"
+        assert on_page["material"] == "PLA+"

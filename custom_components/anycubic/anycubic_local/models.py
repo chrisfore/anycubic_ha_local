@@ -69,7 +69,20 @@ def _opt(s: str | None) -> str | None:
     return s if s not in ("", None) else None
 
 
+# What a slot's `status` says: 1 feeding, 2 unloading, 3 changing gear, 4 no spool, 5 ready,
+# 6 gear error, 7 preloading, 8 reading the tag. Seen here: 1, 4 and 5.
+SLOT_NO_SPOOL = 4
+SLOT_READY = 5
+# What `edit_status` says of the material: 0 read from the tag, 1 set by hand, 2 not known.
+SLOT_DESCRIBED = (0, 1)
+
+
 def _parse_slot(s: dict) -> Slot:
+    if s.get("status") == SLOT_NO_SPOOL and s.get("edit_status") not in SLOT_DESCRIBED:
+        # The printer keeps sending the material, color, tag and percent of the spool that was
+        # taken out (issue #31). A slot still described by its tag or by hand is left as it
+        # is: a Kobra S1 has been seen sending 4 for the slots it was not printing from.
+        return Slot(index=s["index"], status=SLOT_NO_SPOOL)
     return Slot(
         index=s["index"],
         material=_opt(s.get("type")),
@@ -77,7 +90,7 @@ def _parse_slot(s: dict) -> Slot:
         sku=_opt(s.get("sku")),
         status=s.get("status"),
         remaining=s.get("consumables_percent"),
-        loaded=s.get("status") == 5,
+        loaded=s.get("status") == SLOT_READY,
     )
 
 

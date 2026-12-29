@@ -838,7 +838,7 @@
     row.appendChild(dot);
     row.appendChild(el("span", "n", number(slot.index) ? String(slot.index + 1) : ""));
     var material = typeof slot.material === "string" && slot.material;
-    row.appendChild(el("strong", material ? "" : "empty", material || "Empty"));
+    row.appendChild(el("strong", material ? "" : "empty", material || (slot.loaded ? "Unknown" : "Empty")));
     row.appendChild(el("span", "pct", number(slot.remaining) ? Math.round(slot.remaining) + "%" : ""));
     if (loaded) { row.appendChild(el("span", "tag", "LOADED")); }
     return row;

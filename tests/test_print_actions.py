@@ -288,6 +288,13 @@ def _unit_slot1_unknown(coord):
         _boxes(("", [0, 0, 0]), ("PETG", [0, 0, 0]))]})
 
 
+def _unit_slot1_taken_out(coord):
+    """The spool is out, and the printer still sends what it was (issue #31)."""
+    box = _boxes(("PLA", [255, 0, 0]), ("PETG", [0, 0, 0]))
+    box["slots"][0].update(status=4, edit_status=2)
+    coord._apply("multiColorBox", {"multi_color_box": [box]})
+
+
 def _set(attr, value):
     return lambda coord: setattr(coord, attr, value)
 
@@ -318,6 +325,7 @@ REFUSALS = [
     ("wrong_printer_model", "a.gcode", "; printer_model = Anycubic Kobra 3\n", None),
     ("slot_material_mismatch", "a.gcode", "; filament_type = PETG\n", None),
     ("slot_material_unknown", "a.gcode", PLA_GCODE, _unit_slot1_unknown),
+    ("slot_material_unknown", "a.gcode", PLA_GCODE, _unit_slot1_taken_out),
     ("slot_out_of_range", "a.gcode", "; filament: 5\n; filament_type = PLA;PLA;PLA;PLA;PLA\n",
      None),
     ("filament_unknown", "a.gcode", PLA_GCODE, _set("ace_present", None)),

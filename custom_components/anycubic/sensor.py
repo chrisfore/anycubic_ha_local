@@ -215,7 +215,10 @@ class AnycubicAceSlotSensor(AnycubicAceEntity, SensorEntity):
     @property
     def native_value(self):
         s = self._slot
-        return None if s is None else (s.material or "Empty")
+        if s is None:
+            return None
+        # A spool with no tag, until somebody sets what it is, is there but not known.
+        return s.material or ("Unknown" if s.loaded else "Empty")
 
     @property
     def extra_state_attributes(self):

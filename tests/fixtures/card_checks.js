@@ -105,6 +105,14 @@ const checks = {
       && c.all(".slot").length === 2 && !c.$("again").offsetParent && document.title === "card"
       && same(c.h.asked[0], { type: "anycubic/card" });
   },
+  async "tells an empty slot from a spool nobody has described"() {
+    const c = await card(home((d) => {
+      Object.assign(d.status.ace[0].slots[0], { material: null, color: null, remaining: null, loaded: false });
+      Object.assign(d.status.ace[0].slots[1], { material: null, color: null, remaining: null, loaded: true });
+    }));
+    return same(c.all(".slot strong").map((name) => name.textContent), ["Empty", "Unknown"])
+      && c.all(".slot .sw.none").length === 2;
+  },
   async "shows the video and says where it is from"() {
     const c = await card(home());
     return c.video() === "/api/camera_proxy_stream/camera.p?token=abc"

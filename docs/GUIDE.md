@@ -486,7 +486,32 @@ default device names.
   recorded.
 - **Chamber light turns on by itself:** the printer switches its light on whenever the camera
   runs. Leave **Preload camera stream** (camera settings) off.
-- **Bug reports:** attach diagnostics from the device page (⋮ → **Download diagnostics**).
+- **A slot shows "Unknown":** there is a spool, but the printer does not know what it is. Set its
+  type on the printer.
+- **Bug reports:** attach [diagnostics](#send-diagnostics).
+
+### Send diagnostics
+
+The diagnostics file shows what the printer last reported. Addresses and identifiers are removed
+from it automatically.
+
+1. Bring the printer into the state that looks wrong, and wait a minute.
+2. In Home Assistant, open **Settings → Devices & Services → Anycubic** and choose your printer.
+3. Choose ⋮ → **Download diagnostics**. Your browser saves a file.
+4. Drag that file into a comment on your
+   [issue](https://github.com/chrisfore/anycubic_ha_local/issues).
+
+### Try a beta version
+
+A beta is a version of this integration that is still being tested. It does not change the
+printer's firmware.
+
+1. In Home Assistant, open **HACS** and find **Anycubic 3D Printer - Local Control - NO Cloud**.
+2. Choose ⋮ → **Redownload**.
+3. Open **Need a different version?**, pick the beta (for example `v1.7.3b1`), then **Download**.
+4. **Restart Home Assistant.** If you use the printer page or the dashboard card, reload it too.
+
+To go back, do the same and pick the newest version without a `b` in it.
 
 <details>
 <summary><b>Printers running Rinkhals</b></summary>

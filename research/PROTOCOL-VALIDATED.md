@@ -82,10 +82,22 @@ Report topic `…/printer/public/20029/{deviceId}/multiColorBox/report`. `data.m
 ```
 Per slot:
 ```
-{ index:1, type:"PETG" ("" = empty), color:[R,G,B], color_group:[[R,G,B,A]],
-  consumables_percent:100, status:5 (5=loaded,4=ready, empty→type ""), edit_status:0,
+{ index:1, type:"PETG" ("" = not known), color:[R,G,B], color_group:[[R,G,B,A]],
+  consumables_percent:100, status:5, edit_status:0,
   sku:"AHPEFG-102" (CAN be "" on a loaded slot → treat as Optional/None), icon_type:0 }
 ```
+- `status`: 1 feeding, 2 unloading, 3 changing gear, **4 no spool**, 5 ready, 6 gear error,
+  7 preloading, 8 reading the tag. Captured here: 1 (10 to 30 s at the start of a job), 4 and 5.
+  The others are from Kobralink's protocol notes, which took them from the official client.
+- `edit_status`: 0 read from the tag, 1 set by hand, 2 not known.
+- **A slot whose spool was taken out keeps sending the old `type`, `color` and `sku`**, with
+  `status` 4 and `edit_status` 2 (issue #31; `consumables_percent` is 0 or the old number). Seen
+  on an S1 Max with an ACE 2, the same whether the filament was pulled out by hand or with the
+  unload button on the ACE. A new spool nobody has
+  described sends `status` 5, `edit_status` 2 and a blank `type`.
+- `status` 4 alone is not enough: another project saw a Kobra S1 with an ACE Pro send 4 mid-print
+  for the slots it was not printing from.
+
 Sibling `data.head_tools_model` also present (toolhead id) — handling TBD.
 
 ### Parsing rules (important)
